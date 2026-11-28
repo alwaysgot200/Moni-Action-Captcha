@@ -1,8 +1,8 @@
 {
   "action.name": "Auto CAPTCHA",
-  "action.description": "Sends the CAPTCHA region to the solver service, then types the answer or follows the returned click plan and verifies the result. It does not respond to a click: RPA flows or external programs invoke it.",
-  "action.usage": "1. Set the solver service URL in Action settings; the default is a placeholder and the action cannot run without it\n2. Invoke it: add the Auto CAPTCHA step to an RPA flow, or call its solve export from an external program\n3. The caller supplies the CAPTCHA region and kind; the action captures, solves, inputs and verifies\n4. The result comes back as a success or a failure code whose reason can be shown to the user",
-  "action.setup": "Set the solver service URL in Action settings; otherwise this action cannot run.",
+  "action.description": "Captures the CAPTCHA region, has the solver service read it, then types the answer or follows the returned click plan and verifies the result.",
+  "action.usage": "1. Set the solver URL in Action settings\n2. Add the Auto CAPTCHA step to an RPA flow, or enable \"Allow local API calls\" and call solve from an external program\n3. The caller passes the region and kind; the action captures, solves, inputs and verifies\n4. The result is a success or failure code whose reason can be shown",
+  "action.setup": "Set the solver URL first. External programs also need \"Allow local API calls\", otherwise calls return A424.",
   "error.cancelled": "Cancelled",
   "error.solver": "Solver service unreachable, please retry later",
   "error.unsolved": "Could not solve the CAPTCHA, please retry",
