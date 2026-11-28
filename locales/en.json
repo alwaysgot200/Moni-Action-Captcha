@@ -1,0 +1,8 @@
+{
+  "action.name": "Auto CAPTCHA",
+  "error.cancelled": "Cancelled",
+  "error.solver": "Solver service unreachable, please retry later",
+  "error.unsolved": "Could not solve the CAPTCHA, please retry",
+  "error.stale_capture": "Capture is stale, the CAPTCHA may have refreshed",
+  "error.verify": "Verification failed, please retry"
+}

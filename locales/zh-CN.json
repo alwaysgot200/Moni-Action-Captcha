@@ -1,0 +1,8 @@
+{
+  "action.name": "自动打码",
+  "error.cancelled": "已取消",
+  "error.solver": "求解服务不可达，请稍后重试",
+  "error.unsolved": "未能识别验证码，请重试",
+  "error.stale_capture": "截图已过期，验证码可能已刷新",
+  "error.verify": "验证未通过，请重试"
+}

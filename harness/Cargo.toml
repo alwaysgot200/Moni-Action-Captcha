@@ -1,0 +1,13 @@
+[package]
+name = "moni-captcha-harness"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# 沙箱 E2E 测试夹具：直接依赖 RustMoni 宿主 crate 的公开测试设施
+# （moni_actions::capabilities::mock::MockHost / ActionRuntime 等）跑真实 main.lua。
+# 约定：本仓与 RustMoni 同级检出（<workspace>/Moni-Action-Captcha 与 <workspace>/RustMoni）。
+[dev-dependencies]
+moni-actions = { path = "../../RustMoni/crates/moni-actions" }
+moni-core = { path = "../../RustMoni/crates/moni-core" }
+serde_json = "1"
