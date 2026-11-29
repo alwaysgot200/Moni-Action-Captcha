@@ -1,11 +1,15 @@
 {
   "action.name": "自动打码",
-  "action.description": "框选验证码区域，交求解服务识别，再自动填写或按返回的点击计划操作，最后复核结果。",
-  "action.usage": "1. 在「动作设置」里填求解服务地址\n2. 在 RPA 流程里加「自动打码」步骤；或勾选「允许本机 API 调用」后由外部程序调用 solve\n3. 调用方给出区域与类型，本动作代截屏、求解、输入、复核\n4. 返回成功或失败码，失败原因可直接展示",
-  "action.setup": "先填写求解服务地址；外部程序调用还需勾选「允许本机 API 调用」，否则返回 A424。",
+  "action.description": "按调用者给的窗口与 marker 定位验证码框，代截屏交求解服务识别，再用宿主 RPA 填写或按点击计划操作，最后复核区域变化。",
+  "action.usage": "1. 「动作设置」里选求解模式：gateway（默认，用登录票据调接口）或 direct（直连调试地址）\n2. 在 RPA 流程里加「自动打码」步骤；或勾选「允许本机 API 调用」后由外部程序调 captcha.solve\n3. 调用者传 window + marker（或显式区域）；定位失败一律回 A446，不会猜坐标\n4. rotate 题型求解器未支持，回 A420；其余失败原因可直接展示",
+  "action.setup": "gateway 模式无需填写地址（用登录票据）；direct 调试需在「求解端点」里配一条 mode=direct 的地址。外部程序调用还需勾选「允许本机 API 调用」，否则返回 A424。",
   "error.cancelled": "已取消",
   "error.solver": "求解服务不可达，请稍后重试",
   "error.unsolved": "未能识别验证码，请重试",
   "error.stale_capture": "截图已过期，验证码可能已刷新",
-  "error.verify": "验证未通过，请重试"
+  "error.verify": "验证未通过，请重试",
+  "error.caller_asset": "调用者直传模式缺少截图资产",
+  "error.anchor_required": "缺少 marker 或显式区域，无法定位验证码框",
+  "error.type_unsupported": "该题型暂不支持（rotate 需等待求解器支持）",
+  "error.bad_plan": "求解服务返回的点击计划不合法"
 }

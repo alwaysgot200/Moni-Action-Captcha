@@ -1,7 +1,7 @@
 {
   "schema": "moni-action-v2",
   "id": "7c2a9e41b6d34f08a5e1c97d3b0f4a26",
-  "version": "0.1.7",
+  "version": "0.2.0",
   "display": { "key": "action.name" },
   "type": "script",
   "engine": { "name": "lua", "version": "5.4" },
@@ -30,18 +30,33 @@
       "values": ["auto", "text", "slider", "click_text", "click_semantic", "rotate"],
       "default": "auto"
     },
+    "solver_mode": {
+      "type": "enum",
+      "values": ["gateway", "direct"],
+      "default": "gateway"
+    },
     "solver_base": {
       "type": "string",
-      "default": "https://solver.example.test"
+      "default": ""
     },
+    "solver_endpoints": {
+      "type": "records",
+      "max": 8,
+      "fields": {
+        "url": { "type": "string" },
+        "mode": { "type": "enum", "values": ["gateway", "direct"], "default": "gateway" }
+      },
+      "default": []
+    },
+    "api_key": { "type": "secret" },
     "crop_w": { "type": "integer", "default": 360, "min": 8, "max": 4096 },
     "crop_h": { "type": "integer", "default": 200, "min": 8, "max": 4096 },
     "humanize": {
       "type": "enum",
-      "values": ["low", "normal", "high"],
+      "values": ["off", "low", "normal", "high"],
       "default": "normal"
     },
-    "max_retries": { "type": "integer", "default": 2, "min": 0, "max": 3 },
+    "max_retries": { "type": "integer", "default": 1, "min": 0, "max": 3 },
     "typing_mode": {
       "type": "enum",
       "values": ["type", "paste"],
@@ -55,6 +70,7 @@
   },
   "net": {
     "allow": ["solver.example.test", "192.168.1.27.sslip.io"],
-    "allow_http": true
+    "allow_http": true,
+    "allow_option": "solver_endpoints"
   }
 }

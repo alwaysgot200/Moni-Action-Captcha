@@ -45,6 +45,25 @@ fn full_gate(action: &InstalledAction) -> PermissionGate {
     gate
 }
 
+/// 统一测试请求：选项默认值不再内置求解地址（0.2.0 走票据），测试显式给一个
+/// 白名单内的 gateway 地址；`capture` 用旧版绝对坐标路径（0.1.x 调用形态）。
+fn library_request(run_id: &str) -> ActionRequest {
+    let mut request = ActionRequest::new(
+        run_id,
+        "7c2a9e41b6d34f08a5e1c97d3b0f4a26",
+        ActionTrigger::Grid,
+    );
+    request.options = serde_json::from_value(json!({
+        "solver_base": "https://solver.example.test",
+        "submit_mode": "auto"
+    }))
+    .expect("options");
+    request.params = Some(json!({
+        "capture": { "x": 10, "y": 20, "crop": { "w": 360, "h": 200 } }
+    }));
+    request
+}
+
 #[test]
 fn captcha_action_runs_end_to_end() {
     let pkg = action_pkg();
@@ -72,11 +91,7 @@ fn captcha_action_runs_end_to_end() {
     let audit = Arc::new(MemoryAudit::new(16));
     let runtime = ActionRuntime::new(host.clone(), audit.clone());
     let gate = full_gate(&action);
-    let request = ActionRequest::new(
-        "run-1",
-        "7c2a9e41b6d34f08a5e1c97d3b0f4a26",
-        ActionTrigger::Grid,
-    );
+    let request = library_request("run-1");
 
     let outcome = runtime.run(&action, &gate, &request);
     assert!(outcome.ok, "{outcome:?}");
@@ -91,9 +106,16 @@ fn captcha_action_runs_end_to_end() {
         Some(&json!(true)),
         "{outcome:?}"
     );
+    // C1：必须回传屏幕坐标 plan，供调用者复核。
+    assert_eq!(
+        outcome.data["plan"].as_array().map(|plan| plan.len()),
+        Some(3),
+        "{outcome:?}"
+    );
+    assert_eq!(outcome.data["plan"][0]["x"], 40, "{outcome:?}");
 
     let records = host.records();
-    assert_eq!(records.input_plans.len(), 1, "{records:?}");
+    assert_eq!(records.rpa_requests.len(), 1, "{records:?}");
     assert_eq!(records.captcha_verifies.len(), 1, "{records:?}");
     // 代截一次 + 执行后校验再截一次。
     assert!(records.region_captures.len() >= 2, "{records:?}");
@@ -122,11 +144,7 @@ fn captcha_action_rejects_low_confidence() {
     );
     let runtime = ActionRuntime::new(host.clone(), Arc::new(MemoryAudit::new(16)));
     let gate = full_gate(&action);
-    let request = ActionRequest::new(
-        "run-2",
-        "7c2a9e41b6d34f08a5e1c97d3b0f4a26",
-        ActionTrigger::Grid,
-    );
+    let request = library_request("run-2");
 
     let outcome = runtime.run(&action, &gate, &request);
     assert!(!outcome.ok, "{outcome:?}");
@@ -136,7 +154,7 @@ fn captcha_action_rejects_low_confidence() {
         "{outcome:?}"
     );
     // 置信度不足：不得注入任何输入。
-    assert!(host.records().input_plans.is_empty(), "{outcome:?}");
+    assert!(host.records().rpa_requests.is_empty(), "{outcome:?}");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -158,11 +176,7 @@ fn captcha_action_reports_solver_rejection_semantics() {
     );
     let runtime = ActionRuntime::new(host.clone(), Arc::new(MemoryAudit::new(16)));
     let gate = full_gate(&action);
-    let request = ActionRequest::new(
-        "run-reject",
-        "7c2a9e41b6d34f08a5e1c97d3b0f4a26",
-        ActionTrigger::Grid,
-    );
+    let request = library_request("run-reject");
 
     let outcome = runtime.run(&action, &gate, &request);
     assert!(!outcome.ok, "{outcome:?}");
@@ -180,7 +194,7 @@ fn captcha_action_reports_solver_rejection_semantics() {
         "{outcome:?}"
     );
     // 被拒 ≠ 不可达：不得注入任何输入。
-    assert!(host.records().input_plans.is_empty(), "{outcome:?}");
+    assert!(host.records().rpa_requests.is_empty(), "{outcome:?}");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -201,11 +215,7 @@ fn captcha_action_reports_solver_unreachable_semantics() {
     );
     let runtime = ActionRuntime::new(host.clone(), Arc::new(MemoryAudit::new(16)));
     let gate = full_gate(&action);
-    let request = ActionRequest::new(
-        "run-unreachable",
-        "7c2a9e41b6d34f08a5e1c97d3b0f4a26",
-        ActionTrigger::Grid,
-    );
+    let request = library_request("run-unreachable");
 
     let outcome = runtime.run(&action, &gate, &request);
     assert!(!outcome.ok, "{outcome:?}");
@@ -214,6 +224,103 @@ fn captcha_action_reports_solver_unreachable_semantics() {
         Some("A413_HTTP_FAILED"),
         "{outcome:?}"
     );
-    assert!(host.records().input_plans.is_empty(), "{outcome:?}");
+    assert!(host.records().rpa_requests.is_empty(), "{outcome:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// D-1/D-2：`anchor` + `window` → `ctx.capture.anchored` 定位 → 代截 → 求解 → rpa.act，
+/// 返回值必须带屏幕坐标的 `plan`（C1 要求调用者可复核）。
+#[test]
+fn captcha_action_anchors_window_before_solving() {
+    let pkg = action_pkg();
+    let manifest_json = fs::read_to_string(pkg.join("action.json")).expect("action.json");
+    let main_lua = fs::read_to_string(pkg.join("main.lua")).expect("main.lua");
+
+    let dir = temp_dir("moni-captcha-anchor");
+    let action = install(&dir, &manifest_json, &main_lua);
+
+    let solver_body = json!({
+        "answer": { "type": "text", "text": "1234" },
+        "plan": [{ "op": "type", "text": "1234" }],
+        "confidence": 0.93
+    })
+    .to_string();
+
+    let host = Arc::new(
+        MockHost::new(Arc::new(ArtifactStore::new(dir.join("assets")))).with_http_body(solver_body),
+    );
+    let runtime = ActionRuntime::new(host.clone(), Arc::new(MemoryAudit::new(16)));
+    let gate = full_gate(&action);
+    let mut request = ActionRequest::new(
+        "run-anchor",
+        "7c2a9e41b6d34f08a5e1c97d3b0f4a26",
+        ActionTrigger::Api,
+    );
+    request.options = serde_json::from_value(json!({
+        "type_hint": "text",
+        "solver_base": "https://solver.example.test",
+        "submit_mode": "none"
+    }))
+    .expect("options");
+    request.params = Some(json!({
+        "anchor": { "kind": "outline", "color": "#FF00FF" },
+        "window": { "title": "Mock" },
+        "rect_css": { "x": 10.0, "y": 20.0, "w": 160.0, "h": 56.0 },
+        "dpr": 1.0
+    }));
+
+    let outcome = runtime.run(&action, &gate, &request);
+    assert!(outcome.ok, "{outcome:?}");
+    assert_eq!(outcome.data.get("steps_done"), Some(&json!(1)), "{outcome:?}");
+    // 内框在 (120,140)：plan 必须换算成屏幕坐标，调用者才能复核。
+    assert_eq!(outcome.data["plan"][0]["text"], "1234");
+    assert_eq!(outcome.data["origin"]["x"], 120);
+    let records = host.records();
+    assert_eq!(records.anchored_captures.len(), 1, "{records:?}");
+    assert_eq!(records.rpa_requests.len(), 1, "{records:?}");
+    // 锚点定位本身不按坐标重截；唯一一次 region 截屏来自执行后复核。
+    assert_eq!(records.region_captures.len(), 1, "{records:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// D-1 反向：marker 未命中必须 A446，不得退化为「窗口 + CSS 推算」。
+#[test]
+fn captcha_action_reports_a446_when_marker_is_missing() {
+    let pkg = action_pkg();
+    let manifest_json = fs::read_to_string(pkg.join("action.json")).expect("action.json");
+    let main_lua = fs::read_to_string(pkg.join("main.lua")).expect("main.lua");
+
+    let dir = temp_dir("moni-captcha-anchor-miss");
+    let action = install(&dir, &manifest_json, &main_lua);
+
+    let host = Arc::new(
+        MockHost::new(Arc::new(ArtifactStore::new(dir.join("assets")))).with_marker_hit(false),
+    );
+    let runtime = ActionRuntime::new(host.clone(), Arc::new(MemoryAudit::new(16)));
+    let gate = full_gate(&action);
+    let mut request = ActionRequest::new(
+        "run-anchor-miss",
+        "7c2a9e41b6d34f08a5e1c97d3b0f4a26",
+        ActionTrigger::Api,
+    );
+    request.options = serde_json::from_value(json!({
+        "solver_base": "https://solver.example.test"
+    }))
+    .expect("options");
+    request.params = Some(json!({
+        "anchor": { "kind": "outline", "color": "#FF00FF" },
+        "window": { "title": "Mock" }
+    }));
+
+    let outcome = runtime.run(&action, &gate, &request);
+    assert!(!outcome.ok, "{outcome:?}");
+    assert_eq!(
+        outcome.code.map(|code| code.as_str()),
+        Some("A446_CAPTCHA_ANCHOR_FAILED"),
+        "{outcome:?}"
+    );
+    let records = host.records();
+    assert!(records.http_requests.is_empty(), "定位失败不得调用求解器");
+    assert!(records.rpa_requests.is_empty(), "定位失败不得注入键鼠");
     let _ = fs::remove_dir_all(&dir);
 }

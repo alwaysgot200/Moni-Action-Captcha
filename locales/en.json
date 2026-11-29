@@ -1,11 +1,15 @@
 {
   "action.name": "Auto CAPTCHA",
-  "action.description": "Captures the CAPTCHA region, has the solver service read it, then types the answer or follows the returned click plan and verifies the result.",
-  "action.usage": "1. Set the solver URL in Action settings\n2. Add the Auto CAPTCHA step to an RPA flow, or enable \"Allow local API calls\" and call solve from an external program\n3. The caller passes the region and kind; the action captures, solves, inputs and verifies\n4. The result is a success or failure code whose reason can be shown",
-  "action.setup": "Set the solver URL first. External programs also need \"Allow local API calls\", otherwise calls return A424.",
+  "action.description": "Locates the CAPTCHA box by the caller's window and marker, captures it for the solver, then types the answer or follows the click plan through host RPA and verifies the region changed.",
+  "action.usage": "1. Choose a solver mode in Action settings: gateway (default, uses the signed-in ticket) or direct (a debug endpoint)\n2. Add the Auto CAPTCHA step to an RPA flow, or enable \"Allow local API calls\" and call captcha.solve from an external program\n3. The caller passes window + marker (or an explicit region); locating failures always return A446 and never guess coordinates\n4. rotate is not supported by the solver yet and returns A420; other failure reasons can be shown directly",
+  "action.setup": "gateway mode needs no URL (it uses the signed-in ticket). For direct debugging, add a solver endpoint with mode=direct. External programs also need \"Allow local API calls\", otherwise calls return A424.",
   "error.cancelled": "Cancelled",
   "error.solver": "Solver service unreachable, please retry later",
   "error.unsolved": "Could not solve the CAPTCHA, please retry",
   "error.stale_capture": "Capture is stale, the CAPTCHA may have refreshed",
-  "error.verify": "Verification failed, please retry"
+  "error.verify": "Verification failed, please retry",
+  "error.caller_asset": "Caller-provided capture is missing an image asset",
+  "error.anchor_required": "No marker or explicit region, so the CAPTCHA box cannot be located",
+  "error.type_unsupported": "This CAPTCHA type is not supported yet (rotate waits for the solver)",
+  "error.bad_plan": "The solver returned an invalid click plan"
 }
