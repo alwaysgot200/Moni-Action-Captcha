@@ -463,8 +463,12 @@ local function execute_steps(ctx, steps, cfg, deadline_at)
     typing_mode = cfg.typing_mode,
     timeout_ms = clamp_int(deadline_at - ctx.time.now_ms(), 1, STEP_BUDGET_MAX_MS, 1),
   }
+  -- D-6：守卫默认取锚定窗口的 title/process——截图后到注入前换窗就是漂移（A422），
+  -- 不能让点击落到别的窗口上。
   if cfg.guard then
     opts.guard = cfg.guard
+  elseif cfg.window and (cfg.window.title or cfg.window.process) then
+    opts.guard = { title = cfg.window.title, process = cfg.window.process }
   end
   local ok, result
   -- C5：`ctx.rpa.act` 是键鼠注入的唯一归属；旧宿主（0.1.x）退回兼容别名。
