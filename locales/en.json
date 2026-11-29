@@ -9,7 +9,15 @@
   "error.stale_capture": "Capture is stale, the CAPTCHA may have refreshed",
   "error.verify": "Verification failed, please retry",
   "error.caller_asset": "Caller-provided capture is missing an image asset",
+  "error.origin_required": "Caller-provided capture has no origin (capture.x / capture.y), so the plan's coordinate steps cannot run",
+  "error.image_size": "The declared image size does not match the actual image, or the image size cannot be read",
   "error.anchor_required": "No marker or explicit region, so the CAPTCHA box cannot be located",
   "error.type_unsupported": "This CAPTCHA type is not supported yet (rotate waits for the solver)",
-  "error.bad_plan": "The solver returned an invalid click plan"
+  "error.type_disabled": "This CAPTCHA type is not enabled on the solver; enable it there or choose another type",
+  "error.solver_rate_limited": "Solver service is rate limiting requests, please retry later",
+  "error.bad_plan": "The solver returned an invalid click plan",
+  "error.plan_range": "The solver returned coordinates outside the CAPTCHA box",
+  "error.bad_submit": "Invalid submit mode (auto/enter/none or {kind=\"offset\",x,y})",
+  "error.bad_verify": "Invalid verify mode (report/strict/off)",
+  "error.not_signed_in": "Not signed in to Moni; sign in before calling the CAPTCHA solver"
 }

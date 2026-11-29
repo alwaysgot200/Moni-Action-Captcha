@@ -1,24 +1,62 @@
--- moni-captcha / main.lua（0.2.0）
+-- moni-captcha / main.lua（0.3.0）
 -- 调用者驱动三段式（CAPTCHA_CALLER_DRIVEN_PLAN §10.1 C1 / §10.5 WP-D）：
 -- 定位（marker 优先）→ 代截 → 代调求解服务 → 按 plan 交宿主 RPA 执行 → 复核。
 -- 铁律 6/15.4：外部数据（求解响应、plan、params）一律校验后使用，禁止盲信、禁止猜坐标。
 
-local SCHEMA = "moni-captcha-v1"
+-- 求解服务接口参数（A13）：路径、请求头、响应信封、状态码/错误码映射集中在这张表。
+-- 换服务器只改动作设置（solver_base / solver_endpoints），换协议实现才改这里。
+local SOLVER_API = {
+  schema = "moni-captcha-v1",
+  paths = { gateway = "/captcha/solve", direct = "/v1/captcha/solve" },
+  -- SaaS 网关把求解响应包在 data 里；直连（FastAPI）没有信封。
+  envelope = { gateway = "data" },
+  auth = {
+    ticket_header = "authorization",
+    ticket_prefix = "Bearer ",
+    api_key_header = "x-api-key",
+  },
+  status = {
+    unauthorized = 401,
+    rate_limited = 429,
+    type_disabled = 420,
+    unprocessable = 422,
+  },
+  code = {
+    missing = 101,
+    params_invalid = 201,
+    type_disabled = 420,
+  },
+}
+
+local SCHEMA = SOLVER_API.schema
 local CONFIDENCE_THRESHOLD = 0.80
 local MAX_PLAN_STEPS = 32
 local DEFAULT_DEADLINE_MS = 15000
 -- 单次注入预算上限（宿主 `ctx.rpa.act` opts.timeout_ms 的硬上限）。
 local STEP_BUDGET_MAX_MS = 15000
 local DEFAULT_MARKER_COLOR = "#FF00FF"
+-- 步间间隔 / 复核等待的上限（与宿主 opts.step_interval_ms 一致）。
+local MAX_STEP_INTERVAL_MS = 2000
+local MAX_VERIFY_WAIT_MS = 2000
+-- caller 直传图只解码文件头来读像素尺寸（3 字节一组 → 4 个 base64 字符）：按组对齐截断
+-- 不改变前缀字节，且解码输入必须低于宿主 `ctx.crypto.unbase64` 的 1MiB 单次上限。
+local IMAGE_PROBE_GROUPS = 131072
 
--- 求解器支持的题型（rotate 求解器尚未支持，按 A420 明确拒绝，不假装能解）。
+-- 求解器实际支持的题型（rotate / click_semantic 尚未实现，按 A420 明确拒绝，不假装能解）。
 local SUPPORTED_TYPES = {
   auto = true,
   text = true,
   slider = true,
   click_text = true,
-  click_semantic = true,
 }
+
+-- `auto` 的试探顺序（A3）：调用者给了题面就先点选，否则先文本再点选。
+local function trial_order(challenge)
+  if type(challenge) == "string" and challenge ~= "" then
+    return { "click_text", "text", "slider" }
+  end
+  return { "text", "slider", "click_text" }
+end
 
 -- 结构化失败：返回 { ok=false, code, message, detail } 供调用方读取。
 local function fail(code, message, detail)
@@ -72,6 +110,205 @@ local function is_number(value)
   return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
 end
 
+local function is_size(width, height)
+  return is_number(width) and is_number(height) and width > 0 and height > 0
+end
+
+-- 大端 / 小端定长整数读取（Lua 字符串下标从 1 起）；越界返回 nil。
+local function be16(s, i)
+  local a, b = s:byte(i, i + 1)
+  if not b then
+    return nil
+  end
+  return a * 256 + b
+end
+
+local function be32(s, i)
+  local a, b, c, d = s:byte(i, i + 3)
+  if not d then
+    return nil
+  end
+  return ((a * 256 + b) * 256 + c) * 256 + d
+end
+
+local function le16(s, i)
+  local a, b = s:byte(i, i + 1)
+  if not b then
+    return nil
+  end
+  return a + b * 256
+end
+
+local function le24(s, i)
+  local a, b, c = s:byte(i, i + 2)
+  if not c then
+    return nil
+  end
+  return a + b * 256 + c * 65536
+end
+
+local function le32(s, i)
+  local high = s:byte(i + 3)
+  if not high then
+    return nil
+  end
+  return le24(s, i) + high * 16777216
+end
+
+-- JPEG 的 SOF0..SOF15（DHT=C4、JPG=C8、DAC=CC 除外）带尺寸。
+local JPEG_SOF = {
+  [0xC0] = true, [0xC1] = true, [0xC2] = true, [0xC3] = true,
+  [0xC5] = true, [0xC6] = true, [0xC7] = true,
+  [0xC9] = true, [0xCA] = true, [0xCB] = true,
+  [0xCD] = true, [0xCE] = true, [0xCF] = true,
+}
+
+-- 读图像头取像素尺寸（PNG / JPEG / GIF / BMP / WebP，即求解服务接受的全部格式）；认不出返回 nil。
+local function probe_image_size(data)
+  if type(data) ~= "string" or #data < 24 then
+    return nil
+  end
+  if data:sub(1, 8) == "\137PNG\r\n\26\n" then
+    return be32(data, 17), be32(data, 21)
+  end
+  if data:sub(1, 6) == "GIF87a" or data:sub(1, 6) == "GIF89a" then
+    return le16(data, 7), le16(data, 9)
+  end
+  if data:sub(1, 2) == "BM" then
+    if le32(data, 15) == 12 then
+      return le16(data, 19), le16(data, 21)
+    end
+    local height = le32(data, 23)
+    if height and height >= 2147483648 then
+      height = height - 4294967296
+    end
+    return le32(data, 19), height and math.abs(height) or nil
+  end
+  if data:sub(1, 4) == "RIFF" and data:sub(9, 12) == "WEBP" then
+    local chunk = data:sub(13, 16)
+    if chunk == "VP8X" then
+      local width, height = le24(data, 25), le24(data, 28)
+      if width and height then
+        return width + 1, height + 1
+      end
+    elseif chunk == "VP8L" then
+      local b0, b1, b2, b3 = data:byte(22, 25)
+      if b3 then
+        return (b0 | ((b1 & 0x3F) << 8)) + 1, ((b1 >> 6) | (b2 << 2) | ((b3 & 0x0F) << 10)) + 1
+      end
+    elseif chunk == "VP8 " then
+      local width, height = le16(data, 27), le16(data, 29)
+      if width and height then
+        return width % 16384, height % 16384
+      end
+    end
+    return nil
+  end
+  if data:byte(1) == 0xFF and data:byte(2) == 0xD8 then
+    -- 逐段跳过 APPn / COM，SOS 之前必有一段 SOF；走到 SOS 仍没见到就当认不出。
+    local pos = 3
+    while pos + 1 <= #data do
+      if data:byte(pos) ~= 0xFF then
+        return nil
+      end
+      local marker = data:byte(pos + 1)
+      if marker == 0xFF then
+        pos = pos + 1
+      elseif marker == 0x01 or (marker >= 0xD0 and marker <= 0xD8) then
+        pos = pos + 2
+      elseif marker == 0xD9 then
+        return nil
+      else
+        local length = be16(data, pos + 2)
+        if not length or length < 2 then
+          return nil
+        end
+        if JPEG_SOF[marker] then
+          local height, width = be16(data, pos + 5), be16(data, pos + 7)
+          if is_size(width, height) then
+            return width, height
+          end
+          return nil
+        end
+        if marker == 0xDA then
+          return nil
+        end
+        pos = pos + 2 + length
+      end
+    end
+  end
+  return nil
+end
+
+-- caller 直传图没有截屏矩形可对账：只解码文件头取真实像素尺寸；拿不到返回 nil。
+local function probe_asset_size(ctx, image)
+  if type(image) ~= "table" or type(image.base64) ~= "string" then
+    return nil
+  end
+  if type(ctx.crypto) ~= "table" or not ctx.crypto.unbase64 then
+    return nil
+  end
+  local ok, data = pcall(ctx.crypto.unbase64, image.base64:sub(1, IMAGE_PROBE_GROUPS * 4))
+  if not ok or type(data) ~= "string" then
+    return nil
+  end
+  local width, height = probe_image_size(data)
+  if not is_size(width, height) then
+    return nil
+  end
+  return width, height
+end
+
+local HTTP_DATE_MONTHS = {
+  Jan = 1, Feb = 2, Mar = 3, Apr = 4, May = 5, Jun = 6,
+  Jul = 7, Aug = 8, Sep = 9, Oct = 10, Nov = 11, Dec = 12,
+}
+
+-- 公历日期 → 自 1970-01-01 起的天数（Howard Hinnant `days_from_civil`，沙箱没有 os.time）。
+local function days_from_civil(year, month, day)
+  local y = year - ((month <= 2) and 1 or 0)
+  local era = y // 400
+  local yoe = y - era * 400
+  local doy = (153 * (month + ((month > 2) and -3 or 9)) + 2) // 5 + day - 1
+  local doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+  return era * 146097 + doe - 719468
+end
+
+-- `Retry-After` 统一成毫秒：延迟秒数或 IMF-fixdate（`Sun, 06 Nov 1994 08:49:37 GMT`）；
+-- 缺失 / 非法 / 已过期分别返回 nil、nil、0。
+local function retry_after_ms(headers, now_ms)
+  if type(headers) ~= "table" then
+    return nil
+  end
+  local value = headers["retry-after"]
+  if type(value) ~= "string" then
+    -- 宿主下发的是小写头名；这里兜住大小写混写的宿主。
+    for name, raw in pairs(headers) do
+      if type(name) == "string" and name:lower() == "retry-after" and type(raw) == "string" then
+        value = raw
+        break
+      end
+    end
+  end
+  if type(value) ~= "string" then
+    return nil
+  end
+  value = value:match("^%s*(.-)%s*$")
+  local seconds = tonumber(value)
+  if is_number(seconds) and seconds >= 0 then
+    return math.floor(seconds * 1000)
+  end
+  local day, month_name, year, hour, minute, second =
+    value:match("^[A-Za-z]+,%s*(%d%d)%s+([A-Za-z]+)%s+(%d%d%d%d)%s+(%d%d):(%d%d):(%d%d)%s+GMT$")
+  local month = HTTP_DATE_MONTHS[month_name]
+  if day and month and is_number(now_ms) then
+    local at_ms = (days_from_civil(tonumber(year), month, tonumber(day)) * 86400
+      + tonumber(hour) * 3600 + tonumber(minute) * 60 + tonumber(second)) * 1000
+    return math.max(0, at_ms - math.floor(now_ms))
+  end
+  return nil
+end
+
 -- 端到端预算：`ctx.cancelled()`（宿主取消）与 `deadline_ms`（调用者预算）任一命中即取消。
 local function expired(ctx, deadline_at)
   if ctx.cancelled() then
@@ -81,15 +318,34 @@ local function expired(ctx, deadline_at)
   return type(now) == "number" and now >= deadline_at
 end
 
--- `submit` 允许字符串（C1）与 `{kind=...}`（设计器 codegen）两种写法。
-local function submit_kind_of(value)
+-- `submit` 允许字符串（C1）与 `{kind=...}`（设计器 codegen / 调用者 offset）两种写法。
+-- 返回 (kind, offset)；`offset` 的 x/y 相对验证码内框左上角（CSS 像素）。非法返回 nil + "bad_offset"。
+local function parse_submit(value)
   if type(value) == "string" then
-    return value
+    return value, nil
   end
   if type(value) == "table" then
-    return value.kind
+    if value.kind == "offset" then
+      local x, y = tonumber(value.x), tonumber(value.y)
+      if not is_number(x) or not is_number(y) or x < 0 or y < 0 then
+        return nil, "bad_offset"
+      end
+      return "offset", { x = x, y = y }
+    end
+    return value.kind, nil
   end
-  return nil
+  return nil, nil
+end
+
+-- 人化档位：兼容旧的布尔设置（true→normal、false→off）。
+local function humanize_tier(value)
+  if value == false then
+    return "off"
+  end
+  if value == "off" or value == "low" or value == "high" then
+    return value
+  end
+  return "normal"
 end
 
 -- 从 params（CaptchaSolveParams）与 options 合成运行配置；params 优先，options 兜底。
@@ -100,6 +356,11 @@ local function resolve_config(ctx, p)
   local capture = p.capture or {}
   local crop = capture.crop or {}
   local anchor = p.anchor or p.marker
+  local submit_kind, submit_offset = parse_submit(p.submit)
+  local challenge_key = o.challenge_option_key
+  if type(challenge_key) ~= "string" or challenge_key == "" then
+    challenge_key = "challenge"
+  end
   return {
     session_id = p.session_id or ctx.run_id,
     deadline_ms = clamp_int(
@@ -124,13 +385,22 @@ local function resolve_config(ctx, p)
     anchor = type(anchor) == "table" and anchor or nil,
     window = type(p.window) == "table" and p.window or nil,
     rect_css = p.rect_css,
-    dpr = tonumber(p.dpr) or 1.0,
+    -- H5：只有调用者给了 dpr 才做物理尺寸校验，否则宿主只比宽高比。
+    dpr = tonumber(p.dpr),
     input_rect = type(p.input_rect) == "table" and p.input_rect or nil,
     guard = type(p.guard) == "table" and p.guard or nil,
-    humanize = (o.humanize ~= "off"),
+    humanize = humanize_tier(o.humanize),
     typing_mode = (o.typing_mode == "paste") and "paste" or "keys",
     max_retries = clamp_int(o.max_retries, 0, 3, 2),
-    submit_kind = submit_kind_of(p.submit) or o.submit_mode or "auto",
+    submit_kind = submit_kind or o.submit_mode or "auto",
+    submit_offset = submit_offset,
+    challenge = type(p.challenge) == "string" and p.challenge or nil,
+    challenge_option_key = challenge_key,
+    step_interval_ms = clamp_int(p.step_interval_ms or o.step_interval_ms, 0, MAX_STEP_INTERVAL_MS, 0),
+    verify_mode = p.verify or o.verify_mode or "report",
+    verify_wait_ms = clamp_int(o.verify_wait_ms, 0, MAX_VERIFY_WAIT_MS, 300),
+    auto_activate = p.auto_activate == true,
+    stop_on_user_input = type(p.stop_on_user_input) == "boolean" and p.stop_on_user_input or nil,
     confidence_min = clamp_number(p.confidence_min, CONFIDENCE_THRESHOLD, 1.0, CONFIDENCE_THRESHOLD),
   }
 end
@@ -153,7 +423,7 @@ end
 local function endpoint_candidates(ctx, cfg)
   local out, seen = {}, {}
   local function push(base, mode)
-    local path = (mode == "direct") and "/v1/captcha/solve" or "/captcha/solve"
+    local path = SOLVER_API.paths[mode] or SOLVER_API.paths.gateway
     local url = join_url(base, path)
     if url and not seen[url] then
       seen[url] = true
@@ -176,6 +446,7 @@ local function endpoint_candidates(ctx, cfg)
 end
 
 -- 取票（D-3）：显式 ticket → 宿主登录票据（只认内置服务地址）→ secret 里的 API Key。
+-- A11：两者都没有时直接回「请先登录 Moni」，不等求解器回 401。
 local function acquire_credentials(ctx, cfg)
   if type(cfg.solver_ticket) == "string" and cfg.solver_ticket ~= "" then
     return { ticket = cfg.solver_ticket, base_url = nil }
@@ -190,7 +461,10 @@ local function acquire_credentials(ctx, cfg)
   if ok_key and type(key) == "string" and key ~= "" then
     return { ticket = "", api_key = key }
   end
-  return { ticket = "" }
+  return nil, fail("A413_HTTP_FAILED", ctx.t("error.not_signed_in"), {
+    reason = "not_signed_in",
+    stage = "credentials",
+  })
 end
 
 -- 定位 + 代截（D-1/D-2）：
@@ -200,13 +474,40 @@ local function acquire_capture(ctx, cfg)
     if type(cfg.caller_asset) ~= "string" or cfg.caller_asset == "" then
       return nil, fail("A425_ACTION_INPUT_INVALID", ctx.t("error.caller_asset"))
     end
-    local w = tonumber(cfg.image_w) or cfg.crop_w
-    local h = tonumber(cfg.image_h) or cfg.crop_h
+    -- 直传图没有截屏矩形可对账：调用者声明了 image_w/h 就必须与文件头一致，
+    -- 否则 plan 的图内坐标与实际像素网格对不上。
+    local image = ctx.asset.base64(cfg.caller_asset)
+    local real_w, real_h = probe_asset_size(ctx, image)
+    local declared_w = tonumber(cfg.image_w)
+    local declared_h = tonumber(cfg.image_h)
+    if declared_w or declared_h then
+      local reason = nil
+      if not real_w then
+        reason = "image_size_unknown"
+      elseif (declared_w and declared_w ~= real_w) or (declared_h and declared_h ~= real_h) then
+        reason = "image_size_mismatch"
+      end
+      if reason then
+        return nil, fail("A425_ACTION_INPUT_INVALID", ctx.t("error.image_size"), {
+          reason = reason,
+          stage = "capture",
+          declared_w = declared_w,
+          declared_h = declared_h,
+          actual_w = real_w,
+          actual_h = real_h,
+        })
+      end
+    end
+    local w = real_w or cfg.crop_w
+    local h = real_h or cfg.crop_h
     return {
       asset = cfg.caller_asset,
+      image = image,
       w = w,
       h = h,
       rect = { x = cfg.origin_x or 0, y = cfg.origin_y or 0, w = w, h = h },
+      -- 原点沿用 capture.x / capture.y；缺了它图内坐标换算不出屏幕坐标。
+      has_origin = is_number(cfg.origin_x) and is_number(cfg.origin_y),
       stage = "capture",
     }
   end
@@ -216,6 +517,7 @@ local function acquire_capture(ctx, cfg)
         kind = cfg.anchor.kind or "outline",
         color = cfg.anchor.color or DEFAULT_MARKER_COLOR,
         tolerance = cfg.anchor.tolerance,
+        width = cfg.anchor.width,
       },
     }
     if cfg.window then
@@ -232,7 +534,14 @@ local function acquire_capture(ctx, cfg)
     end
     if cfg.rect_css then
       request.rect_css = cfg.rect_css
-      request.dpr = cfg.dpr
+      -- 只有调用者声明了 dpr 才做物理尺寸比对；否则宿主按宽高比校验（H5）。
+      if cfg.dpr then
+        request.dpr = cfg.dpr
+      end
+    end
+    -- H4：目标窗口不在前台时的行为由调用者决定。
+    if cfg.auto_activate then
+      request.auto_activate = true
     end
     local ok, grab = pcall(ctx.capture.anchored, request)
     if not ok then
@@ -334,10 +643,34 @@ local function validate_step(step)
     if not is_number(step.x) or not is_number(step.y) then
       return "bad_plan"
     end
+  elseif op == "wait" then
+    -- A6：放行求解器的 wait，但单步停顿不得超过 2s（更长的等待应由调用者调度）。
+    local ms = tonumber(step.ms)
+    if not is_number(ms) or ms < 0 or ms > MAX_STEP_INTERVAL_MS then
+      return "bad_plan"
+    end
   else
     return "bad_plan"
   end
   return nil
+end
+
+-- A5：plan 坐标必须落在截图范围内（图内坐标，0 ≤ x < w、0 ≤ y < h）。
+local function plan_out_of_bounds(step, w, h)
+  local function outside(x, y)
+    return not is_number(x) or not is_number(y) or x < 0 or y < 0 or x >= w or y >= h
+  end
+  local op = step.op
+  if op == "click" or op == "submit" or op == "move" then
+    return outside(tonumber(step.x), tonumber(step.y))
+  elseif op == "drag" then
+    return outside(tonumber(step.from_x), tonumber(step.from_y))
+      or outside(tonumber(step.to_x), tonumber(step.to_y))
+  elseif op == "slider" then
+    local y = tonumber(step.y) or h / 2
+    return outside(tonumber(step.start_x), y)
+  end
+  return false
 end
 
 -- 校验求解器响应（镜像 moni-core captcha.rs::validate_response）。
@@ -375,11 +708,12 @@ local function call_solver(ctx, cfg, creds, url, request, deadline_at)
     return nil, fail("A502_CANCELLED", ctx.t("error.cancelled"), { reason = "deadline" })
   end
   local headers = { ["content-type"] = "application/json" }
-  -- D-17：只有真有票据才加 Authorization，禁止发 `Bearer `（空票会被网关判为无效 key）。
+  -- D-17：只有真有票据才加 Authorization，禁止发空 Bearer（空票会被网关判为无效 key）。
+  local auth = SOLVER_API.auth
   if type(creds.ticket) == "string" and creds.ticket ~= "" then
-    headers["authorization"] = "Bearer " .. creds.ticket
+    headers[auth.ticket_header] = auth.ticket_prefix .. creds.ticket
   elseif type(creds.api_key) == "string" and creds.api_key ~= "" then
-    headers["x-api-key"] = creds.api_key
+    headers[auth.api_key_header] = creds.api_key
   end
   local ok, res = pcall(ctx.http.request, {
     method = "POST",
@@ -399,10 +733,14 @@ local function call_solver(ctx, cfg, creds, url, request, deadline_at)
     return nil, fail("A413_HTTP_FAILED", ctx.t("error.solver"), { url = url, status = res.status })
   end
   if res.status >= 400 then
-    -- 4xx = 请求被拒（票失效 401 / 积分不足 402 / 无文字 422）：透传网关原因，按求解失败返回。
-    local message = ctx.t("error.unsolved")
+    -- 4xx = 请求被拒（票失效 401 / 积分不足 402 / 无文字 422）：透传求解器原因。
+    local message = nil
     local solver_code = nil
     local body4 = try_decode(ctx, res.body)
+    -- 网关回裸 `{code,message}`；直连求解器（FastAPI）把同样的结构包在 `detail` 里。
+    if type(body4) == "table" and body4.code == nil and type(body4.detail) == "table" then
+      body4 = body4.detail
+    end
     if type(body4) == "table" then
       local text = body4.message or body4.msg
       if type(text) == "string" and text ~= "" then
@@ -412,7 +750,25 @@ local function call_solver(ctx, cfg, creds, url, request, deadline_at)
         solver_code = body4.code
       end
     end
-    return nil, fail("A419_CAPTCHA_SOLVE_FAILED", message, {
+    -- 429 = 限流：归入 A413 以沿用「换下一候选端点」，但不做 sleep 退避。
+    if res.status == SOLVER_API.status.rate_limited then
+      local detail = { url = url, status = res.status, reason = "rate_limited" }
+      local retry_ms = retry_after_ms(res.headers, ctx.time.now_ms())
+      if retry_ms then
+        detail.retry_after_ms = retry_ms
+      end
+      return nil, fail("A413_HTTP_FAILED", ctx.t("error.solver_rate_limited"), detail)
+    end
+    -- 题型未启用：求解器与网关都回 HTTP 422 + body.code=420，直连也可能回 HTTP 420。
+    if res.status == SOLVER_API.status.type_disabled
+        or solver_code == SOLVER_API.code.type_disabled then
+      return nil, fail("A420_CAPTCHA_TYPE_UNSUPPORTED", message or ctx.t("error.type_disabled"), {
+        reason = "solver_rejected",
+        status = res.status,
+        solver_code = SOLVER_API.code.type_disabled,
+      })
+    end
+    return nil, fail("A419_CAPTCHA_SOLVE_FAILED", message or ctx.t("error.unsolved"), {
       reason = "solver_rejected",
       status = res.status,
       solver_code = solver_code,
@@ -423,8 +779,9 @@ local function call_solver(ctx, cfg, creds, url, request, deadline_at)
     return nil, fail("A419_CAPTCHA_SOLVE_FAILED", ctx.t("error.unsolved"), { reason = "bad_response" })
   end
   -- SaaS 网关有全局响应信封 {code,msg,data}，求解响应在 data 里；直连无信封。
-  if body.plan == nil and type(body.data) == "table" then
-    body = body.data
+  local envelope_key = SOLVER_API.envelope.gateway
+  if body.plan == nil and envelope_key and type(body[envelope_key]) == "table" then
+    body = body[envelope_key]
   end
   return body, nil
 end
@@ -458,11 +815,42 @@ local function execute_steps(ctx, steps, cfg, deadline_at)
     end
   end
   local rpa_steps = to_rpa_steps(plan)
+  -- H6：给宿主一份坐标范围（截屏内框 ∪ 实际步骤坐标），越界即拒绝且不动鼠标。
+  local bounds = {
+    x = tonumber(cfg.bounds_x) or 0,
+    y = tonumber(cfg.bounds_y) or 0,
+    w = tonumber(cfg.bounds_w) or 1,
+    h = tonumber(cfg.bounds_h) or 1,
+  }
+  local function expand(x, y)
+    if not is_number(x) or not is_number(y) then
+      return
+    end
+    local max_x = bounds.x + bounds.w - 1
+    local max_y = bounds.y + bounds.h - 1
+    bounds.x = math.min(bounds.x, math.floor(x))
+    bounds.y = math.min(bounds.y, math.floor(y))
+    bounds.w = math.max(max_x, math.floor(x)) - bounds.x + 1
+    bounds.h = math.max(max_y, math.floor(y)) - bounds.y + 1
+  end
+  for _, step in ipairs(rpa_steps) do
+    if step.op == "click" or step.op == "submit" or step.op == "move" then
+      expand(step.x, step.y)
+    elseif step.op == "drag" then
+      expand(step.from_x, step.from_y)
+      expand(step.to_x, step.to_y)
+    end
+  end
   local opts = {
-    humanize = cfg.humanize == true,
+    humanize = cfg.humanize,
     typing_mode = cfg.typing_mode,
     timeout_ms = clamp_int(deadline_at - ctx.time.now_ms(), 1, STEP_BUDGET_MAX_MS, 1),
+    step_interval_ms = cfg.step_interval_ms,
+    bounds = bounds,
   }
+  if cfg.stop_on_user_input ~= nil then
+    opts.stop_on_user_input = cfg.stop_on_user_input
+  end
   -- D-6：守卫默认取锚定窗口的 title/process——截图后到注入前换窗就是漂移（A422），
   -- 不能让点击落到别的窗口上。
   if cfg.guard then
@@ -477,7 +865,7 @@ local function execute_steps(ctx, steps, cfg, deadline_at)
   else
     ok, result = pcall(ctx.input.execute, {
       steps = rpa_steps,
-      humanize = opts.humanize,
+      humanize = (cfg.humanize ~= "off"),
       typing_mode = opts.typing_mode,
     })
   end
@@ -490,11 +878,13 @@ local function execute_steps(ctx, steps, cfg, deadline_at)
 end
 
 -- 复核（D-20）：只比像素差（区域是否变化），不承诺语义成功；语义复核由调用者做 DOM 回执。
-local function verify_after(ctx, capture, before_asset, only_type, deadline_at)
+local function verify_after(ctx, capture, before_asset, only_type, deadline_at, wait_ms)
   if expired(ctx, deadline_at) then
-    return false
+    return false, nil
   end
-  ctx.sleep(300)
+  if wait_ms and wait_ms > 0 then
+    ctx.sleep(wait_ms)
+  end
   local after = ctx.capture.region({
     x = capture.rect.x or 0,
     y = capture.rect.y or 0,
@@ -507,7 +897,8 @@ local function verify_after(ctx, capture, before_asset, only_type, deadline_at)
     after = after.asset,
     threshold = threshold,
   })
-  return verify and verify.matched or false
+  local score = type(verify) == "table" and tonumber(verify.score) or nil
+  return (verify and verify.matched) or false, score
 end
 
 -- 公共核心：p 为 CaptchaSolveParams（run 走 ctx.params，导出走调用方 params）。
@@ -522,12 +913,36 @@ local function solve_with(ctx, p)
       stage = "prepare",
     })
   end
+  if cfg.submit_kind ~= "auto" and cfg.submit_kind ~= "enter"
+      and cfg.submit_kind ~= "none" and cfg.submit_kind ~= "offset" then
+    return fail("A425_ACTION_INPUT_INVALID", ctx.t("error.bad_submit"), {
+      reason = "bad_submit",
+      stage = "prepare",
+      submit = cfg.submit_kind,
+    })
+  end
+  if cfg.submit_kind == "offset" and not cfg.submit_offset then
+    return fail("A425_ACTION_INPUT_INVALID", ctx.t("error.bad_submit"), {
+      reason = "bad_submit",
+      stage = "prepare",
+    })
+  end
+  if cfg.verify_mode ~= "report" and cfg.verify_mode ~= "strict" and cfg.verify_mode ~= "off" then
+    return fail("A425_ACTION_INPUT_INVALID", ctx.t("error.bad_verify"), {
+      reason = "bad_verify",
+      stage = "prepare",
+      verify = cfg.verify_mode,
+    })
+  end
 
-  local creds = acquire_credentials(ctx, cfg)
+  local creds, cred_error = acquire_credentials(ctx, cfg)
+  if not creds then
+    return cred_error
+  end
   local endpoints = endpoint_candidates(ctx, cfg)
   -- 票据带来的 base_url 作为最后一个候选（D-3）：用户没配地址时也能跑通。
   if type(creds.base_url) == "string" and creds.base_url ~= "" then
-    local wanted = (cfg.solver_mode == "direct") and "/v1/captcha/solve" or "/captcha/solve"
+    local wanted = SOLVER_API.paths[cfg.solver_mode] or SOLVER_API.paths.gateway
     local url = join_url(creds.base_url, wanted)
     local seen = false
     for _, existing in ipairs(endpoints) do
@@ -545,10 +960,115 @@ local function solve_with(ctx, p)
 
   -- 代截只做一次：定位失配重截会让 plan 与图不一致。
   local capture, capture_error = acquire_capture(ctx, cfg)
+  -- caller 直传且无原点：点选/滑块题的 plan 必然带坐标，先于求解拒绝，
+  -- 别让调用方白付一次积分（文本题与 auto 留到执行前再判）。
+  if capture and cfg.source == "caller" and not capture.has_origin
+      and cfg.type_hint ~= "text" and cfg.type_hint ~= "auto" then
+    return fail("A425_ACTION_INPUT_INVALID", ctx.t("error.origin_required"), {
+      reason = "origin_required",
+      stage = "capture",
+    })
+  end
   if not capture then
     return capture_error
   end
   ctx.progress(0.2, "capture")
+
+  -- H6：宿主坐标兜底以截屏内框为基线（提交点可能在内框外，execute_steps 会扩张）。
+  cfg.bounds_x = tonumber(capture.rect.x) or 0
+  cfg.bounds_y = tonumber(capture.rect.y) or 0
+  cfg.bounds_w = tonumber(capture.w) or 1
+  cfg.bounds_h = tonumber(capture.h) or 1
+
+  -- 题面透传（A4）：`challenge` 写入 `options[challenge_option_key]`。
+  local options = {}
+  if type(cfg.solver_options) == "table" then
+    for key, value in pairs(cfg.solver_options) do
+      options[key] = value
+    end
+  end
+  if type(cfg.challenge) == "string" and cfg.challenge ~= "" then
+    options[cfg.challenge_option_key] = cfg.challenge
+  end
+  local has_options = next(options) ~= nil
+  local types = (cfg.type_hint == "auto") and trial_order(cfg.challenge) or { cfg.type_hint }
+
+  -- A3：按题型顺序试探；只有「题型不支持」（A420）才换下一个，其它拒绝立即返回。
+  local function call_any_type(attempt)
+    -- caller 直传图在定位阶段已读过一次，这里复用，避免每个 attempt 重新编 base64。
+    local image = capture.image or ctx.asset.base64(capture.asset)
+    local last_error = nil
+    for _, hint in ipairs(types) do
+      local request_id = ctx.run_id .. "-" .. hint .. "-" .. tostring(attempt)
+      local request = {
+        schema = SCHEMA,
+        request_id = request_id,
+        type_hint = hint,
+        image_b64 = image.base64,
+        image_w = capture.w,
+        image_h = capture.h,
+      }
+      if type(creds.ticket) == "string" and creds.ticket ~= "" then
+        request.ticket = creds.ticket
+      end
+      if has_options then
+        request.options = options
+      end
+      -- 依次尝试候选端点：只有「不可达/5xx」才换下一个，4xx 是明确拒绝（不换）。
+      local body, solver_error = nil, nil
+      for _, url in ipairs(endpoints) do
+        body, solver_error = call_solver(ctx, cfg, creds, url, request, deadline_at)
+        if body then
+          break
+        end
+        if solver_error and solver_error.code ~= "A413_HTTP_FAILED" then
+          break
+        end
+      end
+      if body then
+        -- 防陈旧：求解器必须回显 capture/request 绑定（有则校验）。
+        if body.request_id and body.request_id ~= request_id then
+          return nil, nil, nil, fail("A422_STALE_CAPTURE", ctx.t("error.stale_capture"), {
+            stage = "solve",
+          })
+        end
+        local reason = validate(body, cfg.confidence_min)
+        if not reason then
+          return body, hint, request_id, nil
+        end
+        if reason == "low_confidence" then
+          return nil, nil, nil, fail("A421_CAPTCHA_LOW_CONFIDENCE", ctx.t("error.unsolved"), {
+            reason = reason,
+            stage = "solve",
+            type = hint,
+          })
+        end
+        if reason == "bad_plan" then
+          return nil, nil, nil, fail("A419_CAPTCHA_SOLVE_FAILED", ctx.t("error.bad_plan"), {
+            reason = reason,
+            stage = "solve",
+            type = hint,
+          })
+        end
+        return nil, nil, nil, fail("A419_CAPTCHA_SOLVE_FAILED", ctx.t("error.unsolved"), {
+          reason = reason,
+          stage = "solve",
+          type = hint,
+        })
+      end
+      local error = solver_error
+        or fail("A413_HTTP_FAILED", ctx.t("error.solver"), { stage = "solve" })
+      if error.code ~= "A420_CAPTCHA_TYPE_UNSUPPORTED" then
+        return nil, nil, nil, error
+      end
+      last_error = error
+    end
+    return nil, nil, nil, last_error or fail(
+      "A420_CAPTCHA_TYPE_UNSUPPORTED",
+      ctx.t("error.type_unsupported"),
+      { stage = "solve", tried = types }
+    )
+  end
 
   local attempt = 0
   while true do
@@ -556,61 +1076,21 @@ local function solve_with(ctx, p)
       return fail("A502_CANCELLED", ctx.t("error.cancelled"), { reason = "deadline", stage = "solve" })
     end
 
-    local request_id = ctx.run_id .. "-" .. tostring(attempt)
-    local image = ctx.asset.base64(capture.asset)
-    local request = {
-      schema = SCHEMA,
-      request_id = request_id,
-      type_hint = cfg.type_hint,
-      image_b64 = image.base64,
-      image_w = capture.w,
-      image_h = capture.h,
-    }
-    if type(creds.ticket) == "string" and creds.ticket ~= "" then
-      request.ticket = creds.ticket
-    end
-    -- 题型特定参数（slider 起点等）透传求解器；空表不发，避免编码成数组。
-    if type(cfg.solver_options) == "table" and next(cfg.solver_options) ~= nil then
-      request.options = cfg.solver_options
-    end
-
-    -- 依次尝试候选端点：只有「不可达/5xx」才换下一个，4xx 是明确拒绝（不换）。
-    local body, solver_error = nil, nil
-    for _, url in ipairs(endpoints) do
-      body, solver_error = call_solver(ctx, cfg, creds, url, request, deadline_at)
-      if body then
-        break
-      end
-      if solver_error and solver_error.code ~= "A413_HTTP_FAILED" then
-        return solver_error
-      end
-    end
+    local body, solver_type, request_id, solve_error = call_any_type(attempt)
     if not body then
-      return solver_error or fail("A413_HTTP_FAILED", ctx.t("error.solver"), { stage = "solve" })
+      return solve_error
     end
     ctx.progress(0.5, "solve")
 
-    -- 防陈旧：求解器必须回显 capture/request 绑定（有则校验）。
-    if body.request_id and body.request_id ~= request_id then
-      return fail("A422_STALE_CAPTURE", ctx.t("error.stale_capture"), { stage = "solve" })
-    end
-
-    local reason = validate(body, cfg.confidence_min)
-    if reason == "low_confidence" then
-      return fail("A421_CAPTCHA_LOW_CONFIDENCE", ctx.t("error.unsolved"), {
-        reason = reason,
-        stage = "solve",
-      })
-    elseif reason == "bad_plan" then
-      return fail("A419_CAPTCHA_SOLVE_FAILED", ctx.t("error.bad_plan"), {
-        reason = reason,
-        stage = "solve",
-      })
-    elseif reason then
-      return fail("A419_CAPTCHA_SOLVE_FAILED", ctx.t("error.unsolved"), {
-        reason = reason,
-        stage = "solve",
-      })
+    -- A5：plan 坐标必须落在截图内（图内坐标），越界回 A419 且不动鼠标。
+    for _, step in ipairs(body.plan or {}) do
+      if plan_out_of_bounds(step, capture.w, capture.h) then
+        return fail("A419_CAPTCHA_SOLVE_FAILED", ctx.t("error.plan_range"), {
+          reason = "bad_plan",
+          stage = "solve",
+          type = solver_type,
+        })
+      end
     end
 
     -- plan 坐标（裁剪图）→ 屏幕物理坐标。
@@ -625,7 +1105,8 @@ local function solve_with(ctx, p)
       steps[1] = { op = "type", text = body.answer.text }
     end
 
-    -- 提交策略：none 剔除 submit 步；enter 追加回车；auto 保留 plan 自带 submit。
+    -- 提交策略（A7）：none 剔除 submit；enter 追加回车；offset 用调用者给的点
+    -- （相对内框左上角的 CSS 像素，按 dpr 换算）；auto 保留 plan 自带 submit。
     if cfg.submit_kind == "none" then
       local filtered = {}
       for index = 1, #steps do
@@ -636,6 +1117,44 @@ local function solve_with(ctx, p)
       steps = filtered
     elseif cfg.submit_kind == "enter" then
       steps[#steps + 1] = { op = "key", key = "enter" }
+    elseif cfg.submit_kind == "offset" then
+      local filtered = {}
+      for index = 1, #steps do
+        if steps[index].op ~= "submit" then
+          filtered[#filtered + 1] = steps[index]
+        end
+      end
+      local dpr = cfg.dpr or 1.0
+      steps = filtered
+      steps[#steps + 1] = to_screen({
+        op = "submit",
+        x = math.floor(cfg.submit_offset.x * dpr + 0.5),
+        y = math.floor(cfg.submit_offset.y * dpr + 0.5),
+      }, capture)
+    end
+
+    -- caller 直传且调用者没给原点：图内坐标换算不出屏幕坐标，带坐标的步骤一律拒绝（F-10），
+    -- 只放行不依赖位置的 type / key（如 submit_mode=enter 追加的回车）。
+    if cfg.source == "caller" and not capture.has_origin then
+      for _, step in ipairs(steps) do
+        if step.op ~= "type" and step.op ~= "key" then
+          return fail("A425_ACTION_INPUT_INVALID", ctx.t("error.origin_required"), {
+            reason = "origin_required",
+            stage = "execute",
+          })
+        end
+      end
+    end
+
+    -- submitted 按最终要执行的计划算（C1）：auto 有 submit 步才为 true；
+    -- none 剔除后必为 false；enter 追加了回车恒为 true。
+    local submitted = cfg.submit_kind == "enter"
+    if not submitted then
+      for _, step in ipairs(steps) do
+        if step.op == "submit" then
+          submitted = true
+        end
+      end
     end
 
     -- 执行（人化 OS 输入 + 目标守卫由宿主负责）。
@@ -652,24 +1171,31 @@ local function solve_with(ctx, p)
         only_type = false
       end
     end
-    local verified = false
-    if cfg.source ~= "caller" then
-      verified = verify_after(ctx, capture, capture.asset, only_type, deadline_at)
+    local verified, verify_score = false, nil
+    if cfg.verify_mode ~= "off" and cfg.source ~= "caller" then
+      verified, verify_score = verify_after(
+        ctx, capture, capture.asset, only_type, deadline_at, cfg.verify_wait_ms
+      )
     end
     ctx.progress(1.0, "verify")
 
-    if verified or cfg.source == "caller" then
+    -- A8：report（默认）只报告，未通过也返回成功并带 verified:false；
+    -- strict 保留旧语义（未变化即失败，可重试）；off 不复核。
+    if cfg.verify_mode ~= "strict" or cfg.source == "caller" or verified then
       return {
         ok = true,
-        submitted = cfg.submit_kind ~= "none",
+        submitted = submitted,
         steps_done = steps_done,
         solver_request_id = request_id,
+        solver_type = solver_type,
         answer = body.answer,
         confidence = body.confidence,
         plan = steps,
         origin = capture.origin,
         marker = capture.marker,
         verified = verified,
+        verify_score = verify_score,
+        verify_mode = cfg.verify_mode,
         stage = "done",
       }
     end

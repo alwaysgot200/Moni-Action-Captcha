@@ -23,6 +23,10 @@ test('manifest 是 v2、ID/版本合法', () => {
   assert.equal(manifest.entry, 'main.lua');
 });
 
+test('ui.click 声明为 info：被动动作，单击只弹说明不运行', () => {
+  assert.equal(manifest.ui?.click, 'info');
+});
+
 test('exports.solve 声明与 main.lua 导出函数同名', () => {
   assert.deepEqual(Object.keys(manifest.exports ?? {}), ['solve']);
   // 导出值为空 = 使用同名 Lua 全局函数 solve(ctx, params)（runtime 约定）
@@ -85,12 +89,101 @@ test('错误码与协议一致，且不再使用 A1xx', () => {
     'A421_CAPTCHA_LOW_CONFIDENCE',
     'A422_STALE_CAPTURE',
     'A413_HTTP_FAILED',
+    'A425_ACTION_INPUT_INVALID',
     'A446_CAPTCHA_ANCHOR_FAILED',
     'A502_CANCELLED',
   ]) {
     assert.ok(lua.includes(code), `缺少错误码：${code}`);
   }
   assert.ok(!/"A1[0-9][0-9]_/.test(lua), '不得再使用 A1xx 错误码');
+});
+
+test('caller 直传：无原点拒绝带坐标步骤，声明宽高须与文件头一致（F-10）', () => {
+  // 原点沿用既有参数名 capture.x / capture.y。
+  assert.match(lua, /origin_x = tonumber\(capture\.x\)/);
+  assert.match(lua, /origin_y = tonumber\(capture\.y\)/);
+  assert.match(lua, /if cfg\.source == "caller" and not capture\.has_origin then/);
+  for (const reason of ['origin_required', 'image_size_mismatch', 'image_size_unknown']) {
+    assert.ok(lua.includes(`reason = "${reason}"`), `缺少 A425 reason：${reason}`);
+  }
+  // (0,0) 只是占位：没有原点时带坐标的步骤不得放行到宿主。
+  assert.match(
+    lua,
+    /if step\.op ~= "type" and step\.op ~= "key" then\s+return fail\("A425_ACTION_INPUT_INVALID"/,
+  );
+  // 尺寸门禁必须发生在调用求解服务之前。
+  assert.ok(
+    lua.indexOf('reason = "image_size_mismatch"') < lua.indexOf('local function call_solver'),
+    '尺寸不符应在求解前拒绝',
+  );
+});
+
+test('submitted 按最终执行的计划是否含 submit 步计算（F-12）', () => {
+  assert.ok(
+    !/submitted\s*=\s*cfg\.submit_kind\s*~=\s*"none"/.test(lua),
+    'submitted 不得再由 submit_mode 直接推出',
+  );
+  assert.match(
+    lua,
+    /local submitted = cfg\.submit_kind == "enter"\s+if not submitted then\s+for _, step in ipairs\(steps\) do\s+if step\.op == "submit" then\s+submitted = true/,
+  );
+});
+
+test('求解器 4xx 分流：420 → A420，429 → A413 带 retry_after_ms 且不退避（F-14）', () => {
+  const start = lua.indexOf('local function call_solver');
+  const end = lua.indexOf('local function to_rpa_steps');
+  assert.ok(start > 0 && end > start, '找不到 call_solver');
+  const callSolver = lua.slice(start, end);
+  assert.match(
+    callSolver,
+    /if res\.status == SOLVER_API\.status\.rate_limited then\s+[\s\S]*?fail\("A413_HTTP_FAILED"/,
+  );
+  assert.match(
+    callSolver,
+    /if res\.status == SOLVER_API\.status\.type_disabled\s+or solver_code == SOLVER_API\.code\.type_disabled then\s+return nil, fail\("A420_CAPTCHA_TYPE_UNSUPPORTED"/,
+  );
+  assert.ok(callSolver.includes('detail.retry_after_ms = retry_ms'), '429 必须带 retry_after_ms');
+  assert.ok(!callSolver.includes('ctx.sleep'), '限流分支不得 sleep 退避');
+  // Retry-After 的「延迟秒数」与「HTTP 日期」两种写法都换算成毫秒。
+  assert.match(lua, /math\.floor\(seconds \* 1000\)/);
+  assert.ok(lua.includes('local function days_from_civil'), 'HTTP 日期须换算成毫秒');
+});
+
+test('README 与代码事实一致：安装目录、求解响应、错误码 / 重试 / 选项（F-16）', () => {
+  const readme = readFileSync(join(root, 'README.md'), 'utf8');
+  assert.ok(!readme.includes('moni-captcha-answer-v1'), 'README 仍写已废弃的 moni-captcha-answer-v1');
+  assert.ok(!/数据目录 `actions\/installed\//.test(readme), 'README 仍写全局 actions/installed 目录');
+  assert.ok(
+    readme.includes('<数据目录>/accounts/acct-u<userId>-<hash>/actions/installed/<id>/<version>/'),
+    'README 须写登录后按账号隔离的安装目录',
+  );
+  assert.ok(
+    readme.includes('{request_id, answer{type,text}, plan[], confidence}'),
+    'README 须写明求解响应形如 {request_id, answer{type,text}, plan[], confidence}',
+  );
+  for (const expected of [
+    '`A420_CAPTCHA_TYPE_UNSUPPORTED`',
+    '`A425_ACTION_INPUT_INVALID`',
+    '`retry_after_ms`',
+    '`origin_required`',
+  ]) {
+    assert.ok(readme.includes(expected), `README 缺少：${expected}`);
+  }
+});
+
+test('0.3.0：题型收敛、题面透传、复核/忙时参数与接口参数表', () => {
+  assert.equal(manifest.version, '0.3.0');
+  assert.deepEqual(manifest.options?.type_hint?.values, ['auto', 'text', 'slider', 'click_text']);
+  for (const name of ['challenge', 'challenge_option_key', 'step_interval_ms', 'verify_mode', 'verify_wait_ms', 'on_busy']) {
+    assert.ok(manifest.options?.[name], `缺少选项：${name}`);
+  }
+  assert.ok(lua.includes('local SOLVER_API = {'), '求解接口参数必须集中成一张表');
+  assert.match(lua, /options\[cfg\.challenge_option_key\] = cfg\.challenge/);
+  for (const reason of ['plan_range', 'bad_submit', 'bad_verify', 'not_signed_in']) {
+    assert.ok(lua.includes(`error.${reason}`), `缺少文案：error.${reason}`);
+  }
+  assert.ok(lua.includes('trial_order(cfg.challenge)'), 'auto 必须按题面决定试探顺序');
+  assert.ok(lua.includes('plan_out_of_bounds'), 'plan 坐标必须做范围校验');
 });
 
 test('票据鉴权：空票不发 Authorization，无票走 X-Api-Key', () => {

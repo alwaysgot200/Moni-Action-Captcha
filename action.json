@@ -1,7 +1,7 @@
 {
   "schema": "moni-action-v2",
   "id": "7c2a9e41b6d34f08a5e1c97d3b0f4a26",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "display": { "key": "action.name" },
   "type": "script",
   "engine": { "name": "lua", "version": "5.4" },
@@ -11,7 +11,7 @@
   "compat": {
     "platforms": ["windows", "macos", "linux"],
     "arch": ["any"],
-    "host": ">=0.1.0 <2.0.0"
+    "host": ">=1.0.48 <2.0.0"
   },
   "applies_to": [],
   "permissions": [
@@ -27,8 +27,16 @@
   "options": {
     "type_hint": {
       "type": "enum",
-      "values": ["auto", "text", "slider", "click_text", "click_semantic", "rotate"],
+      "values": ["auto", "text", "slider", "click_text"],
       "default": "auto"
+    },
+    "challenge": {
+      "type": "string",
+      "default": ""
+    },
+    "challenge_option_key": {
+      "type": "string",
+      "default": "challenge"
     },
     "solver_mode": {
       "type": "enum",
@@ -66,6 +74,28 @@
       "type": "enum",
       "values": ["auto", "enter", "none"],
       "default": "auto"
+    },
+    "step_interval_ms": {
+      "type": "integer",
+      "default": 0,
+      "min": 0,
+      "max": 2000
+    },
+    "verify_mode": {
+      "type": "enum",
+      "values": ["report", "strict", "off"],
+      "default": "report"
+    },
+    "verify_wait_ms": {
+      "type": "integer",
+      "default": 300,
+      "min": 0,
+      "max": 2000
+    },
+    "on_busy": {
+      "type": "enum",
+      "values": ["queue", "fail"],
+      "default": "queue"
     }
   },
   "net": {
