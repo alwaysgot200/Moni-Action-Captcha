@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "moni-actions"
-version = "1.0.38"
+version = "1.0.41"
 dependencies = [
  "base64",
  "crossbeam-channel",
@@ -465,7 +465,7 @@ dependencies = [
 
 [[package]]
 name = "moni-core"
-version = "1.0.38"
+version = "1.0.41"
 dependencies = [
  "crossbeam-channel",
  "directories",
