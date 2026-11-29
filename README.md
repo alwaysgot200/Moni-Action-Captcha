@@ -92,8 +92,8 @@ local result = ctx.actions.call("7c2a9e41b6d34f08a5e1c97d3b0f4a26.solve", params
 
 - 动作 id：`7c2a9e41b6d34f08a5e1c97d3b0f4a26`；协议：`moni-action-v2`；导出：`solve`
 - 求解协议：`moni-captcha-v1`（请求）/ `moni-captcha-answer-v1`（应答），
-  见 `RustMoni/docs/products/captcha.md`
-- 调用者协议（`captcha.solve`）与 marker 约定见 `RustMoni/docs/products/captcha-contract.md` §10.1/§10.5
+  见 `RustMoni/docs/products/2026-11-29-打码动作方案.md`
+- 调用者协议（`captcha.solve`）与 marker 约定见 `RustMoni/docs/products/2026-11-29-打码调用契约.md` §10.1/§10.5
 - 内部链路：
 
 ```
