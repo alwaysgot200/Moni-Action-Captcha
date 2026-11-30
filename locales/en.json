@@ -1,7 +1,7 @@
 {
   "action.name": "Auto CAPTCHA",
   "action.description": "Locates the CAPTCHA box by the caller's window and marker, captures it for the solver, then types the answer or follows the click plan through host RPA and verifies the region changed.",
-  "action.usage": "1. Choose a solver mode in Action settings: gateway (default, uses the signed-in ticket) or direct (a debug endpoint)\n2. Add the Auto CAPTCHA step to an RPA flow, or enable \"Allow local API calls\" and call captcha.solve from an external program\n3. The caller passes window + marker (or an explicit region); locating failures always return A446 and never guess coordinates\n4. rotate is not supported by the solver yet and returns A420; other failure reasons can be shown directly",
+  "action.usage": "1. Choose a solver mode in Action settings: gateway (default, uses the signed-in ticket) or direct (a debug endpoint)\n2. Add the Auto CAPTCHA step to an RPA flow, or enable \"Allow local API calls\" and call captcha.solve from an external program\n3. The caller passes window + marker (or an explicit region); locating failures always return A446 and never guess coordinates\n4. auto order: with a challenge it tries click_text_glyph (glyph templates) before click_text; without one it starts with text. Disabled types are skipped automatically\n5. rotate is not supported by the solver yet and returns A420; other failure reasons can be shown directly",
   "action.setup": "gateway mode needs no URL (it uses the signed-in ticket). For direct debugging, add a solver endpoint with mode=direct. External programs also need \"Allow local API calls\", otherwise calls return A424.",
   "error.cancelled": "Cancelled",
   "error.solver": "Solver service unreachable, please retry later",
@@ -17,6 +17,8 @@
   "error.solver_rate_limited": "Solver service is rate limiting requests, please retry later",
   "error.bad_plan": "The solver returned an invalid click plan",
   "error.plan_range": "The solver returned coordinates outside the CAPTCHA box",
+  "type.click_text": "Click characters in order (font templates)",
+  "type.click_text_glyph": "Click glyphs in order (challenge templates)",
   "error.bad_submit": "Invalid submit mode (auto/enter/none or {kind=\"offset\",x,y})",
   "error.bad_verify": "Invalid verify mode (report/strict/off)",
   "error.not_signed_in": "Not signed in to Moni; sign in before calling the CAPTCHA solver"

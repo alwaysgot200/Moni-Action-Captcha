@@ -48,12 +48,15 @@ local SUPPORTED_TYPES = {
   text = true,
   slider = true,
   click_text = true,
+  click_text_glyph = true,
 }
 
--- `auto` 的试探顺序（A3）：调用者给了题面就先点选，否则先文本再点选。
+-- `auto` 的试探顺序（A3）：有题面时优先 click_text_glyph（题面字形当模板，不依赖字体库），
+-- 若该题型在网关目录里停用会回 A420，再自动落到 click_text（字体模板）。
+-- click_text_glyph 的题面必填且不做 OCR，无题面时直接发起只会 201，因此不列入试探。
 local function trial_order(challenge)
   if type(challenge) == "string" and challenge ~= "" then
-    return { "click_text", "text", "slider" }
+    return { "click_text_glyph", "click_text", "text", "slider" }
   end
   return { "text", "slider", "click_text" }
 end
@@ -62,6 +65,11 @@ end
 local function fail(code, message, detail)
   return { ok = false, code = code, message = message, detail = detail }
 end
+
+-- click_text_glyph 的本地置信度下限：与 CT-0004 种子阈值（千分制 450）对齐。
+-- 网关已按模型目录阈值判定扣/退（低于阈值退款并回 Charged: 0）；动作这里只做
+-- 「别点明显不确定的结果」兜底，不能沿用文本/滑块题的 0.80，否则 0.64 的正解会被误拒。
+local GLYPH_CONFIDENCE_MIN = 0.45
 
 -- 整数夹取：外部 params 可绕过 options schema（manifest 的 min/max 只约束 options）。
 local function clamp_int(value, lo, hi, default)
@@ -396,6 +404,10 @@ local function resolve_config(ctx, p)
     submit_offset = submit_offset,
     challenge = type(p.challenge) == "string" and p.challenge or nil,
     challenge_option_key = challenge_key,
+    -- 模型编号（CT-0004）：仅上报/日志，便于按模型核对扣费与排障；不参与路由
+    model_code = (type(solver.model_code) == "string" and solver.model_code)
+      or (type(p.model_code) == "string" and p.model_code)
+      or (type(o.model_code) == "string" and o.model_code) or nil,
     step_interval_ms = clamp_int(p.step_interval_ms or o.step_interval_ms, 0, MAX_STEP_INTERVAL_MS, 0),
     verify_mode = p.verify or o.verify_mode or "report",
     verify_wait_ms = clamp_int(o.verify_wait_ms, 0, MAX_VERIFY_WAIT_MS, 300),
@@ -1014,6 +1026,9 @@ local function solve_with(ctx, p)
       if has_options then
         request.options = options
       end
+      if type(cfg.model_code) == "string" and cfg.model_code ~= "" then
+        request.model_code = cfg.model_code
+      end
       -- 依次尝试候选端点：只有「不可达/5xx」才换下一个，4xx 是明确拒绝（不换）。
       local body, solver_error = nil, nil
       for _, url in ipairs(endpoints) do
@@ -1032,7 +1047,8 @@ local function solve_with(ctx, p)
             stage = "solve",
           })
         end
-        local reason = validate(body, cfg.confidence_min)
+        local min_confidence = (hint == "click_text_glyph") and GLYPH_CONFIDENCE_MIN or cfg.confidence_min
+        local reason = validate(body, min_confidence)
         if not reason then
           return body, hint, request_id, nil
         end
@@ -1081,6 +1097,9 @@ local function solve_with(ctx, p)
       return solve_error
     end
     ctx.progress(0.5, "solve")
+    if type(cfg.model_code) == "string" and cfg.model_code ~= "" then
+      ctx.log("info", "captcha.model", { model_code = cfg.model_code, type = solver_type })
+    end
 
     -- A5：plan 坐标必须落在截图内（图内坐标），越界回 A419 且不动鼠标。
     for _, step in ipairs(body.plan or {}) do

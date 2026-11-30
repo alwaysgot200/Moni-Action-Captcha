@@ -171,10 +171,16 @@ test('README 与代码事实一致：安装目录、求解响应、错误码 / �
   }
 });
 
-test('0.3.0：题型收敛、题面透传、复核/忙时参数与接口参数表', () => {
-  assert.equal(manifest.version, '0.3.0');
-  assert.deepEqual(manifest.options?.type_hint?.values, ['auto', 'text', 'slider', 'click_text']);
-  for (const name of ['challenge', 'challenge_option_key', 'step_interval_ms', 'verify_mode', 'verify_wait_ms', 'on_busy']) {
+test('0.4.x：题型收敛、题面透传、复核/忙时参数与接口参数表', () => {
+  assert.equal(manifest.version, '0.4.1');
+  assert.deepEqual(manifest.options?.type_hint?.values, [
+    'auto',
+    'text',
+    'slider',
+    'click_text',
+    'click_text_glyph',
+  ]);
+  for (const name of ['challenge', 'challenge_option_key', 'step_interval_ms', 'verify_mode', 'verify_wait_ms', 'on_busy', 'model_code']) {
     assert.ok(manifest.options?.[name], `缺少选项：${name}`);
   }
   assert.ok(lua.includes('local SOLVER_API = {'), '求解接口参数必须集中成一张表');
@@ -183,6 +189,13 @@ test('0.3.0：题型收敛、题面透传、复核/忙时参数与接口参数�
     assert.ok(lua.includes(`error.${reason}`), `缺少文案：error.${reason}`);
   }
   assert.ok(lua.includes('trial_order(cfg.challenge)'), 'auto 必须按题面决定试探顺序');
+  assert.ok(lua.includes('click_text_glyph = true'), '脚本必须支持 click_text_glyph');
+  assert.match(
+    lua,
+    /return \{ "text", "slider", "click_text" \}/,
+    'click_text_glyph 题面必填，无题面时不得纳入试探',
+  );
+  assert.match(lua, /request\.model_code = cfg\.model_code/, 'model_code 必须随请求上报（仅日志用途）');
   assert.ok(lua.includes('plan_out_of_bounds'), 'plan 坐标必须做范围校验');
 });
 

@@ -1,7 +1,7 @@
 {
   "schema": "moni-action-v2",
   "id": "7c2a9e41b6d34f08a5e1c97d3b0f4a26",
-  "version": "0.3.0",
+  "version": "0.4.1",
   "display": { "key": "action.name" },
   "type": "script",
   "engine": { "name": "lua", "version": "5.4" },
@@ -27,8 +27,12 @@
   "options": {
     "type_hint": {
       "type": "enum",
-      "values": ["auto", "text", "slider", "click_text"],
+      "values": ["auto", "text", "slider", "click_text", "click_text_glyph"],
       "default": "auto"
+    },
+    "model_code": {
+      "type": "string",
+      "default": ""
     },
     "challenge": {
       "type": "string",

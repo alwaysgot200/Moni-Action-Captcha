@@ -13,8 +13,8 @@ Moni 的验证码处理动作：**取验证码区域 → 交给求解服务识�
 4. **执行**：按计划调宿主 RPA（`ctx.rpa.act`）做真实键鼠注入——填写文字、拖滑块、点选坐标、确认提交。
 5. **复核**：比对区域像素变化，把成功或失败码（`A4xx`）与**屏幕坐标 plan** 一起返回给调用方复核。
 
-支持的类型：文字、滑块、按文字点选。`rotate` / `click_semantic` 求解器尚未实现，按 `A420` 明确拒绝（不做分类器假装能解）。
-`type_hint=auto` 时按「有题面先 `click_text`，否则 `text` → `slider` → `click_text`」试探，只有求解器回「题型不支持」才换下一个。
+支持的类型：文字、滑块、按文字点选（字体模板）、按序点击汉字（题面模板）。`rotate` / `click_semantic` 求解器尚未实现，按 `A420` 明确拒绝（不做分类器假装能解）。
+`type_hint=auto` 时：有题面先 `click_text_glyph` → `click_text` → `text` → `slider`；无题面 `text` → `slider` → `click_text`（`click_text_glyph` 的题面必填、不做 OCR 兜底，无题面时不试探）。只有求解器回「题型不支持」才换下一个，停用题型自动跳过。
 
 ## 怎么用（三步）
 
@@ -49,7 +49,8 @@ RPA 的「自动打码」步骤与外部调用共用同一套参数（设计器�
 | `capture.x` / `capture.y` | 图片左上角的屏幕物理坐标。`caller` 模式下它是点击计划的原点，**不给就只执行纯输入**；`moni` 模式下是旧版绝对坐标路径（0.1.x 兼容，无 marker 时最后兜底） |
 | `capture.crop` | 裁剪尺寸 `{w,h}`：旧版坐标路径使用；`caller` 模式既没声明、也读不出图片尺寸时作为兜底 |
 | `solver.base_url` | 求解服务地址（不填则用设置里的值 / 票据返回的地址） |
-| `solver.type_hint` | 验证码类型：`auto` / `text` / `slider` / `click_text` |
+| `solver.type_hint` | 验证码类型：`auto` / `text` / `slider` / `click_text` / `click_text_glyph` |
+| `solver.model_code` | 模型编号（如 `CT-0004`）：仅随请求上报并写日志，便于按模型核对扣费；不参与路由 |
 | `challenge` | 题面文字（如「仁光方麾」），写入求解 `options[challenge_option_key]`（默认 `challenge`） |
 | `submit` | 提交方式：`auto` / `enter` / `none`，或 `{kind="offset", x, y}`（相对内框左上角的 CSS 像素，按 `dpr` 换算后追加提交点） |
 | `step_interval_ms` | 步间间隔（0–2000，默认 0） |
