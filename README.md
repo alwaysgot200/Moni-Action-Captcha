@@ -14,7 +14,7 @@ Moni 的验证码处理动作：**取验证码区域 → 交给求解服务识�
 5. **复核**：比对区域像素变化，把成功或失败码（`A4xx`）与**屏幕坐标 plan** 一起返回给调用方复核。
 
 支持的类型：文字、滑块、按文字点选（字体模板）、按序点击汉字（题面模板）。`rotate` / `click_semantic` 求解器尚未实现，按 `A420` 明确拒绝（不做分类器假装能解）。
-`type_hint=auto` 时：有题面先 `click_text_glyph` → `click_text` → `text` → `slider`；无题面 `text` → `slider` → `click_text`（`click_text_glyph` 的题面必填、不做 OCR 兜底，无题面时不试探）。只有求解器回「题型不支持」才换下一个，停用题型自动跳过。
+`type_hint=auto` 时：有题面先 `click_text_glyph` → `click_text` → `text` → `slider`；无题面 `text` → `slider` → `click_text_glyph` → `click_text`（glyph 无题面时按题面行字形个数自动切分，不做 OCR）。只有求解器回「题型不支持」才换下一个，停用题型自动跳过。
 
 ## 怎么用（三步）
 

@@ -52,13 +52,13 @@ local SUPPORTED_TYPES = {
 }
 
 -- `auto` 的试探顺序（A3）：有题面时优先 click_text_glyph（题面字形当模板，不依赖字体库），
+-- 无题面时 glyph 也能按题面行字形个数自动切字（不做 OCR），排在文本/滑块之后；
 -- 若该题型在网关目录里停用会回 A420，再自动落到 click_text（字体模板）。
--- click_text_glyph 的题面必填且不做 OCR，无题面时直接发起只会 201，因此不列入试探。
 local function trial_order(challenge)
   if type(challenge) == "string" and challenge ~= "" then
     return { "click_text_glyph", "click_text", "text", "slider" }
   end
-  return { "text", "slider", "click_text" }
+  return { "text", "slider", "click_text_glyph", "click_text" }
 end
 
 -- 结构化失败：返回 { ok=false, code, message, detail } 供调用方读取。
