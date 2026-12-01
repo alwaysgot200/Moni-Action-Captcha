@@ -12,6 +12,7 @@
   "error.origin_required": "调用者直传模式缺少原点（capture.x / capture.y），无法执行带坐标的计划",
   "error.image_size": "调用者声明的图像尺寸与实际图片不一致或无法读取",
   "error.anchor_required": "缺少 marker 或显式区域，无法定位验证码框",
+  "error.anchor_invalid": "定位结果不完整（缺少截图矩形或原点），已拒绝执行",
   "error.type_unsupported": "该题型暂不支持（rotate 需等待求解器支持）",
   "error.type_disabled": "该题型未启用，请在求解服务侧开启或更换题型",
   "error.solver_rate_limited": "求解服务限流，请稍后重试",

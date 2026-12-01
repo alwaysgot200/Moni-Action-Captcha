@@ -40,9 +40,9 @@ RPA 的「自动打码」步骤与外部调用共用同一套参数（设计器�
 
 | 参数 | 说明 |
 |---|---|
-| `window` | 目标窗口 `{title, process, handle?}`（打码定位的起点） |
-| `anchor` / `marker` | marker 约定 `{kind="outline", color="#FF00FF", tolerance?}`；**定位只认它** |
-| `rect_css` + `dpr` | 调用者页面的 CSS 矩形与缩放：仅用于尺寸交叉校验（±10% 或 ±8px），不参与原点 |
+| `window` | 目标窗口：`{title, process, handle?}`，或**候选列表** `{candidates=[{process="chrome"}, {process="msedge"}, …]}`（逐个尝试，全不中再截前台窗口；浏览器进程名各不相同，推荐用列表） |
+| `anchor` / `marker` | marker 约定 `{kind="outline", color="#FF00FF", tolerance?, inset?}`；**定位只认它**。`inset` 为描边抗锯齿内缩的物理像素（0–4，缺省由宿主裁 1px） |
+| `rect_css` + `dpr` | 调用者页面的 CSS 矩形与缩放：用于尺寸交叉校验（±10% 或 ±8px）；提交点换算优先用「截图宽高 / CSS 宽高」实测倍率 |
 | `capture.source` | `moni` = Moni 代截（默认）；`caller` = 直接用调用方传入的图片（约束见下） |
 | `capture.asset` | `caller` 模式必填：调用方上传得到的图片资产（`asset://`） |
 | `capture.image_w` / `capture.image_h` | `caller` 模式下声明的图片像素尺寸：**声明了就必须与图片一致**，否则 `A425` |
@@ -52,14 +52,14 @@ RPA 的「自动打码」步骤与外部调用共用同一套参数（设计器�
 | `solver.type_hint` | 验证码类型：`auto` / `text` / `slider` / `click_text` / `click_text_glyph` |
 | `solver.model_code` | 模型编号（如 `CT-0004`）：仅随请求上报并写日志，便于按模型核对扣费；不参与路由 |
 | `challenge` | 题面文字（如「仁光方麾」），写入求解 `options[challenge_option_key]`（默认 `challenge`） |
-| `submit` | 提交方式：`auto` / `enter` / `none`，或 `{kind="offset", x, y}`（相对内框左上角的 CSS 像素，按 `dpr` 换算后追加提交点） |
+| `submit` | 提交方式：`auto` / `enter` / `none`，或 `{kind="offset", x, y}`（相对内框左上角的 CSS 像素，按截图实测倍率换算后追加提交点） |
 | `step_interval_ms` | 步间间隔（0–2000，默认 0） |
 | `verify` | 复核方式：`report`（默认，未通过也成功并带 `verified=false`）/ `strict`（未通过即 `A419`）/ `off` |
 | `on_busy` | 已有打码任务在跑时：`queue`（默认，排队到 deadline）/ `fail`（立即 `A434`） |
 | `auto_activate` | 目标窗口不在前台时先激活再截（默认 `false`，返回 `A446` 提示） |
 | `deadline_ms` | 端到端预算（1000–120000，默认 15000），超时回 `A502` |
 | `input_rect` | 输入框矩形（屏幕物理坐标）：给了就先点它再输入 |
-| `guard` | 目标应用守卫（默认取 `window` 的 title/process） |
+| `guard` | 目标应用守卫（默认取宿主回报的命中窗口进程名；进程名缺失才退回 title） |
 | `confidence_min` | 置信度下限，低于它按失败处理（默认 0.80，不可调低） |
 
 外部调用写法：
@@ -90,7 +90,7 @@ local result = ctx.actions.call("7c2a9e41b6d34f08a5e1c97d3b0f4a26.solve", params
 | `type_hint` | 默认验证码类型 |
 | `crop_w` / `crop_h` | 旧版坐标路径的默认裁剪尺寸（8–4096，默认 360×200） |
 | `challenge_option_key` | 题面写入求解 `options` 的键名（默认 `challenge`） |
-| `humanize` | 拟人化输入程度：`off` / `low` / `normal` / `high`（透传宿主 `ctx.rpa.act`） |
+| `humanize` | 反机器人拟人注入：`off` / `low` / `normal` / `high`，**默认 `normal`**。宿主负责 Fitts 轨迹、贝塞尔路径、钟形速度、±1px 手抖、过冲回拉、点击悬停/按下保持、拖拽 Y 抖动/微停顿、多击间隔与逐字 dwell；`off` 退化为瞬时注入 |
 | `max_retries` | 无票模式下「像素复核未通过」的重试次数（0–3，默认 1；实际封顶 1 次，有票不重试，票是一次性的） |
 | `typing_mode` | 输入方式：`type` 逐字输入 / `paste` 粘贴 |
 | `submit_mode` | `auto`（默认）：保留计划里的 submit 步，`submitted` 当且仅当计划里有 submit 步才为 `true`；`enter`：追加回车，`submitted=true`；`none`：剔除 submit 步，`submitted=false`。自定义提交点由调用参数 `submit={kind="offset",x,y}` 给出 |

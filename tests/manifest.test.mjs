@@ -171,8 +171,8 @@ test('README 与代码事实一致：安装目录、求解响应、错误码 / �
   }
 });
 
-test('0.4.x：题型收敛、题面透传、复核/忙时参数与接口参数表', () => {
-  assert.equal(manifest.version, '0.4.2');
+test('0.5.x：题型收敛、题面透传、复核/忙时参数与接口参数表', () => {
+  assert.equal(manifest.version, '0.5.0');
   assert.deepEqual(manifest.options?.type_hint?.values, [
     'auto',
     'text',
@@ -197,6 +197,17 @@ test('0.4.x：题型收敛、题面透传、复核/忙时参数与接口参数�
   );
   assert.match(lua, /request\.model_code = cfg\.model_code/, 'model_code 必须随请求上报（仅日志用途）');
   assert.ok(lua.includes('plan_out_of_bounds'), 'plan 坐标必须做范围校验');
+});
+
+test('0.5.x 健壮性：窗口候选、前台回退、scale 换算与严格越界', () => {
+  assert.ok(lua.includes('local function window_candidates(window)'), '必须支持窗口候选列表');
+  assert.ok(lua.includes('cfg.window_candidates[index]'), '候选必须逐个尝试');
+  assert.ok(lua.includes('local total = #cfg.window_candidates + 1'), '候选全失败必须用前台窗口兜底');
+  assert.ok(lua.includes('capture_scale(grab.scale)'), '图内像素 → 屏幕像素必须乘宿主上报的 scale');
+  assert.ok(lua.includes('css_scale(cfg, capture)'), '提交点必须按截图实测倍率换算');
+  assert.ok(lua.includes('inset = cfg.anchor.inset'), 'inset 必须透传给宿主');
+  assert.match(lua, /if not is_number\(dx\) or dx <= 0 then/, '滑块位移必须为正，终点越界要拒绝');
+  assert.ok(lua.includes('error.anchor_invalid'), '截图结果不完整要有独立文案');
 });
 
 test('票据鉴权：空票不发 Authorization，无票走 X-Api-Key', () => {

@@ -99,7 +99,8 @@ fn captcha_action_runs_end_to_end() {
     .to_string();
 
     let host = Arc::new(
-        signed_in_host(Arc::new(ArtifactStore::new(dir.join("assets")))).with_http_body(solver_body),
+        signed_in_host(Arc::new(ArtifactStore::new(dir.join("assets"))))
+            .with_http_body(solver_body),
     );
     let audit = Arc::new(MemoryAudit::new(16));
     let runtime = ActionRuntime::new(host.clone(), audit.clone());
@@ -153,7 +154,8 @@ fn captcha_action_rejects_low_confidence() {
     .to_string();
 
     let host = Arc::new(
-        signed_in_host(Arc::new(ArtifactStore::new(dir.join("assets")))).with_http_body(solver_body),
+        signed_in_host(Arc::new(ArtifactStore::new(dir.join("assets"))))
+            .with_http_body(solver_body),
     );
     let runtime = ActionRuntime::new(host.clone(), Arc::new(MemoryAudit::new(16)));
     let gate = full_gate(&action);
@@ -260,7 +262,8 @@ fn captcha_action_anchors_window_before_solving() {
     .to_string();
 
     let host = Arc::new(
-        signed_in_host(Arc::new(ArtifactStore::new(dir.join("assets")))).with_http_body(solver_body),
+        signed_in_host(Arc::new(ArtifactStore::new(dir.join("assets"))))
+            .with_http_body(solver_body),
     );
     let runtime = ActionRuntime::new(host.clone(), Arc::new(MemoryAudit::new(16)));
     let gate = full_gate(&action);
@@ -284,7 +287,11 @@ fn captcha_action_anchors_window_before_solving() {
 
     let outcome = runtime.run(&action, &gate, &request);
     assert!(outcome.ok, "{outcome:?}");
-    assert_eq!(outcome.data.get("steps_done"), Some(&json!(1)), "{outcome:?}");
+    assert_eq!(
+        outcome.data.get("steps_done"),
+        Some(&json!(1)),
+        "{outcome:?}"
+    );
     // 内框在 (120,140)：plan 必须换算成屏幕坐标，调用者才能复核。
     assert_eq!(outcome.data["plan"][0]["text"], "1234");
     assert_eq!(outcome.data["origin"]["x"], 120);
@@ -363,14 +370,10 @@ fn fixture(name: &str) -> Fixture {
     Fixture { dir, store, action }
 }
 
-fn run_with(
-    host: Arc<dyn CapabilityHost>,
-    fx: &Fixture,
-    request: &ActionRequest,
-) -> ActionOutcome {
+fn run_with(host: Arc<dyn CapabilityHost>, fx: &Fixture, request: &ActionRequest) -> ActionOutcome {
     let runtime = ActionRuntime::new(host, Arc::new(MemoryAudit::new(16)));
     let gate = full_gate(&fx.action);
-    runtime.run(&fx.action, &gate, &request)
+    runtime.run(&fx.action, &gate, request)
 }
 
 /// caller 直传参数：`extra` 并入 `capture`（原点 x/y、声明的 image_w/h 等）。
@@ -428,11 +431,19 @@ struct HeaderHost {
 }
 
 impl CapabilityHost for HeaderHost {
-    fn http_request(&self, ctx: &RunCtx, net: &NetSpec, opts: &Value) -> Result<Value, ActionError> {
+    fn http_request(
+        &self,
+        ctx: &RunCtx,
+        net: &NetSpec,
+        opts: &Value,
+    ) -> Result<Value, ActionError> {
         let mut response = self.inner.http_request(ctx, net, opts)?;
         if let Some(retry_after) = self.retry_after {
             if let Some(headers) = response.get_mut("headers").and_then(Value::as_object_mut) {
-                headers.insert("retry-after".to_string(), Value::String(retry_after.to_string()));
+                headers.insert(
+                    "retry-after".to_string(),
+                    Value::String(retry_after.to_string()),
+                );
             }
         }
         Ok(response)
@@ -473,7 +484,11 @@ fn crc32(bytes: &[u8]) -> u32 {
     for &byte in bytes {
         crc ^= u32::from(byte);
         for _ in 0..8 {
-            crc = if crc & 1 == 1 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
         }
     }
     !crc
@@ -589,8 +604,15 @@ fn caller_without_origin_rejects_coordinate_steps() {
             Some("A425_ACTION_INPUT_INVALID"),
             "plan #{index}: {outcome:?}"
         );
-        assert_eq!(failure_detail(&outcome)["reason"], "origin_required", "{outcome:?}");
-        assert!(host.records().rpa_requests.is_empty(), "plan #{index} 不得注入键鼠");
+        assert_eq!(
+            failure_detail(&outcome)["reason"],
+            "origin_required",
+            "{outcome:?}"
+        );
+        assert!(
+            host.records().rpa_requests.is_empty(),
+            "plan #{index} 不得注入键鼠"
+        );
     }
 }
 
@@ -604,7 +626,11 @@ fn caller_without_origin_runs_type_only_plan() {
     let outcome = run_with(
         host.clone(),
         &fx,
-        &api_request("run-caller-type", solver_options("auto"), caller_params(&asset, json!({}))),
+        &api_request(
+            "run-caller-type",
+            solver_options("auto"),
+            caller_params(&asset, json!({})),
+        ),
     );
     assert!(outcome.ok, "{outcome:?}");
     assert_eq!(outcome.data["steps_done"], 1, "{outcome:?}");
@@ -612,7 +638,10 @@ fn caller_without_origin_runs_type_only_plan() {
     assert_eq!(outcome.data["submitted"], false, "{outcome:?}");
     let records = host.records();
     assert_eq!(records.rpa_requests.len(), 1, "{records:?}");
-    assert_eq!(records.rpa_requests[0]["steps"][0]["op"], "type", "{records:?}");
+    assert_eq!(
+        records.rpa_requests[0]["steps"][0]["op"], "type",
+        "{records:?}"
+    );
     // caller 直传没有可复核的屏幕区域。
     assert!(records.captcha_verifies.is_empty(), "{records:?}");
 }
@@ -627,7 +656,11 @@ fn caller_without_origin_allows_enter_submit() {
     let outcome = run_with(
         host.clone(),
         &fx,
-        &api_request("run-caller-enter", solver_options("enter"), caller_params(&asset, json!({}))),
+        &api_request(
+            "run-caller-enter",
+            solver_options("enter"),
+            caller_params(&asset, json!({})),
+        ),
     );
     assert!(outcome.ok, "{outcome:?}");
     assert_eq!(outcome.data["submitted"], true, "{outcome:?}");
@@ -701,7 +734,10 @@ fn caller_declared_size_mismatch_is_rejected_before_solving() {
     assert_eq!(detail["declared_h"], 5, "{outcome:?}");
     assert_eq!(detail["actual_w"], 4, "{outcome:?}");
     assert_eq!(detail["actual_h"], 3, "{outcome:?}");
-    assert!(host.records().http_requests.is_empty(), "尺寸不符不得调用求解服务");
+    assert!(
+        host.records().http_requests.is_empty(),
+        "尺寸不符不得调用求解服务"
+    );
 }
 
 /// 求解服务接受的全部图片格式都能从文件头读出尺寸：声明一致即放行，
@@ -802,14 +838,25 @@ fn caller_declared_size_with_unknown_header_is_rejected() {
         Some("A425_ACTION_INPUT_INVALID"),
         "{declared:?}"
     );
-    assert_eq!(failure_detail(&declared)["reason"], "image_size_unknown", "{declared:?}");
-    assert!(host.records().http_requests.is_empty(), "读不出尺寸不得调用求解服务");
+    assert_eq!(
+        failure_detail(&declared)["reason"],
+        "image_size_unknown",
+        "{declared:?}"
+    );
+    assert!(
+        host.records().http_requests.is_empty(),
+        "读不出尺寸不得调用求解服务"
+    );
 
     let host = mock_host(&fx, text_answer_body());
     let undeclared = run_with(
         host.clone(),
         &fx,
-        &api_request("run-caller-plain", solver_options("auto"), caller_params(&asset, json!({}))),
+        &api_request(
+            "run-caller-plain",
+            solver_options("auto"),
+            caller_params(&asset, json!({})),
+        ),
     );
     assert!(undeclared.ok, "{undeclared:?}");
     let request = &host.records().http_requests[0]["json"];
@@ -832,7 +879,10 @@ fn submitted_follows_the_executed_plan() {
     );
     let outcome = run_with(host, &fx, &library_request("run-submitted-auto"));
     assert!(outcome.ok, "{outcome:?}");
-    assert_eq!(outcome.data["submitted"], false, "auto 无 submit 步: {outcome:?}");
+    assert_eq!(
+        outcome.data["submitted"], false,
+        "auto 无 submit 步: {outcome:?}"
+    );
 
     // none + 带 submit 的计划 → 剔除后 false
     let fx = fixture("moni-captcha-submitted-none");
@@ -856,7 +906,11 @@ fn submitted_follows_the_executed_plan() {
     let outcome = run_with(host.clone(), &fx, &request);
     assert!(outcome.ok, "{outcome:?}");
     assert_eq!(outcome.data["submitted"], false, "none: {outcome:?}");
-    assert_eq!(outcome.data["plan"].as_array().map(Vec::len), Some(1), "{outcome:?}");
+    assert_eq!(
+        outcome.data["plan"].as_array().map(Vec::len),
+        Some(1),
+        "{outcome:?}"
+    );
 
     // enter + 纯输入计划 → 追加回车后 true
     let fx = fixture("moni-captcha-submitted-enter");
@@ -898,7 +952,11 @@ fn solver_code_420_is_reported_as_a420() {
         );
         // 固定题型：本用例验证「题型被拒」的分流，不叠加 auto 的题型试探。
         let mut request = library_request("run-420");
-        if let Some(params) = request.params.as_mut().and_then(|value| value.as_object_mut()) {
+        if let Some(params) = request
+            .params
+            .as_mut()
+            .and_then(|value| value.as_object_mut())
+        {
             params.insert("type_hint".to_string(), json!("click_text"));
         }
         let outcome = run_with(host.clone(), &fx, &request);
@@ -910,7 +968,11 @@ fn solver_code_420_is_reported_as_a420() {
         );
         assert_eq!(failure_detail(&outcome)["solver_code"], 420, "{outcome:?}");
         assert!(
-            outcome.message.as_deref().unwrap_or_default().contains("disabled"),
+            outcome
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("disabled"),
             "{outcome:?}"
         );
         let records = host.records();
@@ -941,8 +1003,10 @@ fn rate_limited_429_switches_to_the_next_endpoint() {
 
     let started = std::time::Instant::now();
     let outcome = run_with(host.clone(), &fx, &request);
+    // 只验证「没有 sleep 退避」：并行跑整套用例时 Lua 沙箱/PNG 解码会互相抢 CPU，
+    // 2s 阈值会误报（实测满载 2.9s）；真正的退避是秒级 multiply，5s 仍能拦住。
     assert!(
-        started.elapsed() < Duration::from_secs(2),
+        started.elapsed() < Duration::from_secs(5),
         "429 分支不得 sleep 退避（耗时 {:?}）",
         started.elapsed()
     );
@@ -955,9 +1019,16 @@ fn rate_limited_429_switches_to_the_next_endpoint() {
     let detail = failure_detail(&outcome);
     assert_eq!(detail["reason"], "rate_limited", "{outcome:?}");
     assert_eq!(detail["status"], 429, "{outcome:?}");
-    assert!(detail.get("retry_after_ms").is_none(), "无 Retry-After 头: {outcome:?}");
+    assert!(
+        detail.get("retry_after_ms").is_none(),
+        "无 Retry-After 头: {outcome:?}"
+    );
     let records = host.records();
-    assert_eq!(records.http_requests.len(), 2, "必须换下一个候选端点: {records:?}");
+    assert_eq!(
+        records.http_requests.len(),
+        2,
+        "必须换下一个候选端点: {records:?}"
+    );
     assert!(records.rpa_requests.is_empty(), "{records:?}");
 }
 
@@ -972,7 +1043,11 @@ fn rate_limited_429_carries_retry_after_ms() {
     });
     // 显式票据：只保留配置的端点，避免宿主票据的 base_url 混进候选。
     let mut request = library_request("run-retry-seconds");
-    if let Some(params) = request.params.as_mut().and_then(|value| value.as_object_mut()) {
+    if let Some(params) = request
+        .params
+        .as_mut()
+        .and_then(|value| value.as_object_mut())
+    {
         params.insert("solver".to_string(), json!({ "ticket": "test-ticket" }));
     }
     let outcome = run_with(host, &fx, &request);
@@ -981,7 +1056,11 @@ fn rate_limited_429_carries_retry_after_ms() {
         Some("A413_HTTP_FAILED"),
         "{outcome:?}"
     );
-    assert_eq!(failure_detail(&outcome)["retry_after_ms"], 7000, "{outcome:?}");
+    assert_eq!(
+        failure_detail(&outcome)["retry_after_ms"],
+        7000,
+        "{outcome:?}"
+    );
 
     // IMF-fixdate：2099-11-03T08:49:37Z = 4097378977（与动作里的 days_from_civil 独立算出）。
     let host = Arc::new(HeaderHost {
@@ -990,7 +1069,11 @@ fn rate_limited_429_carries_retry_after_ms() {
     });
     let before = unix_ms();
     let mut request = library_request("run-retry-date");
-    if let Some(params) = request.params.as_mut().and_then(|value| value.as_object_mut()) {
+    if let Some(params) = request
+        .params
+        .as_mut()
+        .and_then(|value| value.as_object_mut())
+    {
         params.insert("solver".to_string(), json!({ "ticket": "test-ticket" }));
     }
     let outcome = run_with(host, &fx, &request);
@@ -1027,7 +1110,7 @@ fn challenge_is_forwarded_and_auto_tries_click_text_first() {
     assert!(outcome.ok, "{outcome:?}");
     let records = host.records();
     let body = &records.http_requests[0]["json"];
-    assert_eq!(body["type_hint"], "click_text", "{body}");
+    assert_eq!(body["type_hint"], "click_text_glyph", "{body}");
     assert_eq!(body["options"]["challenge"], "仁光方麾", "{body}");
 }
 
@@ -1086,7 +1169,11 @@ fn plan_outside_capture_is_rejected() {
         Some("A419_CAPTCHA_SOLVE_FAILED"),
         "{outcome:?}"
     );
-    assert_eq!(failure_detail(&outcome)["reason"], "bad_plan", "{outcome:?}");
+    assert_eq!(
+        failure_detail(&outcome)["reason"],
+        "bad_plan",
+        "{outcome:?}"
+    );
     assert!(host.records().rpa_requests.is_empty(), "越界不得注入");
 }
 
@@ -1156,6 +1243,291 @@ fn missing_ticket_and_api_key_fails_before_http() {
         "{outcome:?}"
     );
     assert!(host.records().http_requests.is_empty(), "未登录不得发请求");
+}
+
+#[test]
+fn explicit_api_key_beats_host_ticket_and_is_sent_verbatim() {
+    // 统一凭据：宿主配对时把服务器 API Key 注入 solver.api_key；有 key 就不再发登录票据。
+    let fx = fixture("moni-captcha-api-key");
+    let host = Arc::new(signed_in_host(fx.store.clone()).with_http_body(text_answer_body()));
+    let mut request = library_request("run-api-key");
+    request.params = Some(json!({
+        "capture": { "x": 10, "y": 20, "crop": { "w": 360, "h": 200 } },
+        "solver": { "api_key": "mk_live_test_abc" }
+    }));
+    let outcome = run_with(host.clone(), &fx, &request);
+    assert!(outcome.ok, "{outcome:?}");
+    let records = host.records();
+    let headers = &records.http_requests[0]["headers"];
+    assert_eq!(headers["x-api-key"], "mk_live_test_abc", "{records:?}");
+    assert!(
+        headers.get("authorization").is_none(),
+        "有 API Key 时不得再发票据: {records:?}"
+    );
+}
+
+// ---- 健壮性：窗口候选 / 前台回退 / 缩放口径 / 不可信 plan ----
+
+/// 锚定类用例的统一请求：求解端点固定、复核关闭（只验证定位与坐标换算）。
+fn anchor_request(run_id: &str, params: Value) -> ActionRequest {
+    api_request(
+        run_id,
+        json!({
+            "solver_base": "https://solver.example.test",
+            "submit_mode": "auto",
+            "verify_mode": "off"
+        }),
+        params,
+    )
+}
+
+fn click_plan_body() -> String {
+    json!({
+        "answer": { "type": "click_text", "text": "abcd" },
+        "plan": [
+            { "op": "click", "x": 30, "y": 40 },
+            { "op": "submit", "x": 120, "y": 50 }
+        ],
+        "confidence": 0.95
+    })
+    .to_string()
+}
+
+/// A14：调用者给多个浏览器候选时，动作必须逐个尝试，命中哪个由宿主说了算；
+/// 命中的窗口要进入 `ctx.rpa.act` 的守卫（而不是用调用者猜的 hint）。
+#[test]
+fn window_candidates_are_tried_until_one_matches() {
+    let fx = fixture("moni-captcha-window-candidates");
+    let host = Arc::new(
+        signed_in_host(fx.store.clone())
+            .with_http_body(click_plan_body())
+            .with_anchored_window_filter(),
+    );
+    let request = anchor_request(
+        "run-window-candidates",
+        json!({
+            "anchor": { "kind": "outline", "color": "#FF00FF" },
+            "window": { "candidates": [
+                { "process": "chrome" },
+                { "process": "msedge" },
+                { "title": "Mock" }
+            ] },
+            "rect_css": { "x": 0, "y": 0, "w": 160, "h": 56 },
+            "dpr": 1.0
+        }),
+    );
+
+    let outcome = run_with(host.clone(), &fx, &request);
+    assert!(outcome.ok, "{outcome:?}");
+    let records = host.records();
+    let captured = records.anchored_captures;
+    assert_eq!(
+        captured.len(),
+        3,
+        "前两个候选不匹配才轮到第三个: {captured:?}"
+    );
+    assert_eq!(captured[0]["window"]["process"], "chrome", "{captured:?}");
+    assert_eq!(captured[1]["window"]["process"], "msedge", "{captured:?}");
+    assert_eq!(captured[2]["window"]["title"], "Mock", "{captured:?}");
+    // 守卫取宿主回报的窗口进程（页面标题会变，进程名稳定）。
+    assert_eq!(
+        records.rpa_requests[0]["opts"]["guard"]["process"], "mock.exe",
+        "{}",
+        records.rpa_requests[0]
+    );
+}
+
+/// A14 反向：候选全部不匹配时用前台窗口兜底（最后一次请求不带 window），而不是直接 A446。
+#[test]
+fn every_candidate_failing_falls_back_to_the_foreground_window() {
+    let fx = fixture("moni-captcha-window-fallback");
+    let host = Arc::new(
+        signed_in_host(fx.store.clone())
+            .with_http_body(click_plan_body())
+            .with_anchored_window_filter(),
+    );
+    let request = anchor_request(
+        "run-window-fallback",
+        json!({
+            "anchor": { "kind": "outline", "color": "#FF00FF" },
+            "window": { "candidates": [{ "process": "chrome" }, { "process": "firefox" }] }
+        }),
+    );
+
+    let outcome = run_with(host.clone(), &fx, &request);
+    assert!(outcome.ok, "{outcome:?}");
+    let captured = host.records().anchored_captures;
+    assert_eq!(captured.len(), 3, "{captured:?}");
+    assert!(
+        captured[2].get("window").is_none(),
+        "最后一次必须不带 window（截前台窗口）: {captured:?}"
+    );
+}
+
+/// 宿主上报 `scale != 1` 时必须乘倍率再偏移原点：直接把图内像素当屏幕像素会在
+/// 缩放截图/异形缩放的宿主上整体错位。
+#[test]
+fn capture_scale_reprojects_plan_coordinates() {
+    let fx = fixture("moni-captcha-capture-scale");
+    let host = Arc::new(
+        signed_in_host(fx.store.clone())
+            .with_http_body(click_plan_body())
+            .with_anchored_scale(0.5),
+    );
+    let request = anchor_request(
+        "run-capture-scale",
+        json!({ "anchor": { "kind": "outline", "color": "#FF00FF" } }),
+    );
+
+    let outcome = run_with(host.clone(), &fx, &request);
+    assert!(outcome.ok, "{outcome:?}");
+    let steps = host.records().rpa_requests[0]["steps"].clone();
+    // 原点 (120,140) + 图内 (30,40) × 0.5。
+    assert_eq!(steps[0]["x"], 135, "{steps}");
+    assert_eq!(steps[0]["y"], 160, "{steps}");
+    assert_eq!(steps[1]["x"], 180, "{steps}");
+    assert_eq!(steps[1]["y"], 165, "{steps}");
+}
+
+/// 键鼠注入只吃整数：求解器返回小数坐标时必须四舍五入，不能原样丢给宿主（会 A425）。
+#[test]
+fn fractional_plan_coordinates_are_rounded_to_pixels() {
+    let fx = fixture("moni-captcha-fractional");
+    let host = mock_host(
+        &fx,
+        json!({
+            "answer": { "type": "click_text", "text": "abcd" },
+            "plan": [{ "op": "click", "x": 30.4, "y": 40.6 }],
+            "confidence": 0.95
+        })
+        .to_string(),
+    );
+    let request = library_request("run-fractional");
+
+    let outcome = run_with(host.clone(), &fx, &request);
+    assert!(outcome.ok, "{outcome:?}");
+    let steps = host.records().rpa_requests[0]["steps"].clone();
+    // capture 原点 (10,20)：30.4 → 40，40.6 → 61。
+    assert_eq!(steps[0]["x"], 40, "{steps}");
+    assert_eq!(steps[0]["y"], 61, "{steps}");
+    assert!(steps[0]["x"].is_i64() && steps[0]["y"].is_i64(), "{steps}");
+}
+
+/// A5：滑块计划必须校验「起点 + 位移」的终点；只查起点会让拖到图外的计划通过。
+#[test]
+fn slider_plan_must_end_inside_the_capture() {
+    let fx = fixture("moni-captcha-slider-range");
+    let host = mock_host(
+        &fx,
+        json!({
+            "answer": { "type": "slider", "dx": 900 },
+            "plan": [{ "op": "slider", "start_x": 10, "dx": 900 }],
+            "confidence": 0.95
+        })
+        .to_string(),
+    );
+    let request = api_request(
+        "run-slider-range",
+        solver_options("auto"),
+        json!({ "capture": { "x": 10, "y": 20, "crop": { "w": 360, "h": 200 } } }),
+    );
+
+    let outcome = run_with(host.clone(), &fx, &request);
+    assert!(!outcome.ok, "{outcome:?}");
+    assert_eq!(
+        outcome.code.map(|code| code.as_str()),
+        Some("A419_CAPTCHA_SOLVE_FAILED"),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        failure_detail(&outcome)["reason"],
+        "bad_plan",
+        "{outcome:?}"
+    );
+    assert!(host.records().rpa_requests.is_empty(), "越界不得注入");
+}
+
+/// 合法的滑块计划照常换算成 drag：起点在图内、终点 = 起点 + dx。
+#[test]
+fn slider_plan_is_converted_to_a_drag() {
+    let fx = fixture("moni-captcha-slider-drag");
+    let host = mock_host(
+        &fx,
+        json!({
+            "answer": { "type": "slider", "dx": 80 },
+            "plan": [{ "op": "slider", "start_x": 10, "dx": 80, "y": 64 }],
+            "confidence": 0.95
+        })
+        .to_string(),
+    );
+    let request = api_request(
+        "run-slider-drag",
+        solver_options("none"),
+        json!({ "capture": { "x": 10, "y": 20, "crop": { "w": 360, "h": 200 } } }),
+    );
+
+    let outcome = run_with(host.clone(), &fx, &request);
+    assert!(outcome.ok, "{outcome:?}");
+    let steps = host.records().rpa_requests[0]["steps"].clone();
+    assert_eq!(steps[0]["op"], "drag", "{steps}");
+    assert_eq!(steps[0]["from_x"], 20, "{steps}");
+    assert_eq!(steps[0]["from_y"], 84, "{steps}");
+    assert_eq!(steps[0]["to_x"], 100, "{steps}");
+}
+
+/// `anchor.inset` 由调用者决定是否内缩：缺省不传（宿主默认 1px），显式 0 关闭。
+#[test]
+fn anchor_inset_is_forwarded_only_when_given() {
+    let fx = fixture("moni-captcha-anchor-inset");
+    let host = mock_host(&fx, click_plan_body());
+    let request = anchor_request(
+        "run-anchor-inset-default",
+        json!({ "anchor": { "kind": "outline", "color": "#FF00FF" } }),
+    );
+    let outcome = run_with(host.clone(), &fx, &request);
+    assert!(outcome.ok, "{outcome:?}");
+    let captured = host.records().anchored_captures;
+    assert!(captured[0].get("inset").is_none(), "{captured:?}");
+
+    let fx = fixture("moni-captcha-anchor-inset-zero");
+    let host = mock_host(&fx, click_plan_body());
+    let request = anchor_request(
+        "run-anchor-inset-zero",
+        json!({ "anchor": { "kind": "outline", "color": "#FF00FF", "inset": 0 } }),
+    );
+    let outcome = run_with(host.clone(), &fx, &request);
+    assert!(outcome.ok, "{outcome:?}");
+    let captured = host.records().anchored_captures;
+    assert_eq!(captured[0]["inset"], 0, "{captured:?}");
+}
+
+/// 入参级的脏数据不能变成注入：dpr 离谱时只让宿主按宽高比校验（不参与坐标换算），
+/// 非法的 window 候选被丢弃后仍能走前台兜底。
+#[test]
+fn junk_dpr_and_window_hints_are_ignored() {
+    let fx = fixture("moni-captcha-junk-hints");
+    let host = Arc::new(
+        signed_in_host(fx.store.clone())
+            .with_http_body(click_plan_body())
+            .with_anchored_window_filter(),
+    );
+    let request = anchor_request(
+        "run-junk-hints",
+        json!({
+            "anchor": { "kind": "outline", "color": "#FF00FF" },
+            "window": { "candidates": [{ "process": "" }, { "title": "   " }, { "process": "mock.exe" }] },
+            "rect_css": { "x": 0, "y": 0, "w": 160, "h": 56 },
+            "dpr": 0
+        }),
+    );
+
+    let outcome = run_with(host.clone(), &fx, &request);
+    assert!(outcome.ok, "{outcome:?}");
+    let captured = host.records().anchored_captures;
+    // 空字符串候选被丢弃，只剩 mock.exe 一个；dpr=0 视为脏数据，不下发给宿主。
+    assert_eq!(captured.len(), 1, "{captured:?}");
+    assert_eq!(captured[0]["window"]["process"], "mock.exe", "{captured:?}");
+    assert!(captured[0].get("dpr").is_none(), "{captured:?}");
 }
 
 fn unix_ms() -> i64 {

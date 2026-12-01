@@ -1,4 +1,4 @@
--- moni-captcha / main.lua（0.3.0）
+-- moni-captcha / main.lua（0.5.0）
 -- 调用者驱动三段式（CAPTCHA_CALLER_DRIVEN_PLAN §10.1 C1 / §10.5 WP-D）：
 -- 定位（marker 优先）→ 代截 → 代调求解服务 → 按 plan 交宿主 RPA 执行 → 复核。
 -- 铁律 6/15.4：外部数据（求解响应、plan、params）一律校验后使用，禁止盲信、禁止猜坐标。
@@ -38,6 +38,19 @@ local DEFAULT_MARKER_COLOR = "#FF00FF"
 -- 步间间隔 / 复核等待的上限（与宿主 opts.step_interval_ms 一致）。
 local MAX_STEP_INTERVAL_MS = 2000
 local MAX_VERIFY_WAIT_MS = 2000
+-- 窗口候选上限：外部 params 可绕过 options schema，列表过长会反复截屏拖死 deadline。
+local MAX_WINDOW_CANDIDATES = 8
+-- 单个窗口提示字段的长度上限（标题/进程名）。
+local WINDOW_HINT_MAX = 96
+-- 定位重试：marker 未命中多半是窗口还没合成完或页面正在滚动，短暂等待后整链重试一次。
+local ANCHOR_RETRIES = 1
+local ANCHOR_RETRY_DELAY_MS = 120
+-- dpr 合理区间：超出范围按脏数据处理（只让宿主做宽高比校验，不拿它换算坐标）。
+local DPR_MIN = 0.25
+local DPR_MAX = 8
+-- 图内像素 → 屏幕物理像素倍率的合理区间（宿主当前恒为 1.0，缩放截图后仍成立）。
+local CAPTURE_SCALE_MIN = 0.1
+local CAPTURE_SCALE_MAX = 8
 -- caller 直传图只解码文件头来读像素尺寸（3 字节一组 → 4 个 base64 字符）：按组对齐截断
 -- 不改变前缀字节，且解码输入必须低于宿主 `ctx.crypto.unbase64` 的 1MiB 单次上限。
 local IMAGE_PROBE_GROUPS = 131072
@@ -101,7 +114,6 @@ local function clamp_number(value, lo, hi, default)
   end
   return n
 end
-
 -- 安全解析网关错误体（ctx.json.decode 失败会抛结构化错误，必须 pcall 兜住）。
 local function try_decode(ctx, body)
   if type(body) ~= "string" or body == "" then
@@ -120,6 +132,101 @@ end
 
 local function is_size(width, height)
   return is_number(width) and is_number(height) and width > 0 and height > 0
+end
+
+-- 窗口提示字段：去空白、限长、拒绝控制字符（宿主按子串匹配，脏字符只会白截一次屏）。
+local function clean_hint(value)
+  if type(value) ~= "string" then
+    return nil
+  end
+  local text = value:match("^%s*(.-)%s*$")
+  if text == "" or #text > WINDOW_HINT_MAX or text:find("%c") then
+    return nil
+  end
+  return text
+end
+
+-- 单个窗口候选 → 宿主窗口选择器；三个字段全非法返回 nil。
+local function clean_window(value)
+  if type(value) ~= "table" then
+    return nil
+  end
+  local handle = tonumber(value.handle)
+  local target = {
+    title = clean_hint(value.title),
+    process = clean_hint(value.process),
+    handle = is_number(handle) and math.floor(handle) or nil,
+  }
+  if not target.title and not target.process and not target.handle then
+    return nil
+  end
+  return target
+end
+
+-- 窗口候选（A14）：兼容单对象 `{title,process}` 与 `{candidates:[{title,process},…]}`。
+-- 去重后最多 MAX_WINDOW_CANDIDATES 个；空列表 = 只用前台窗口（浏览器差异的兜底）。
+local function window_candidates(window)
+  if type(window) ~= "table" then
+    return {}
+  end
+  local out, seen = {}, {}
+  local function push(item)
+    local clean = clean_window(item)
+    if not clean or #out >= MAX_WINDOW_CANDIDATES then
+      return
+    end
+    local key = table.concat({
+      tostring(clean.title), tostring(clean.process), tostring(clean.handle),
+    }, "\0")
+    if seen[key] then
+      return
+    end
+    seen[key] = true
+    out[#out + 1] = clean
+  end
+  if type(window.candidates) == "table" then
+    for _, item in ipairs(window.candidates) do
+      push(item)
+    end
+  end
+  push(window)
+  return out
+end
+
+-- dpr 只做尺寸交叉校验：NaN / 0 / 离谱值一律丢弃，避免拿脏数据换算坐标。
+local function sane_dpr(value)
+  local n = tonumber(value)
+  if not is_number(n) or n < DPR_MIN or n > DPR_MAX then
+    return nil
+  end
+  return n
+end
+
+-- 调用者 CSS 矩形：宽高必须为正；坐标缺失按 0（宿主只用宽高与 dpr 做交叉校验）。
+local function clean_rect_css(value)
+  if type(value) ~= "table" then
+    return nil
+  end
+  local w, h = tonumber(value.w), tonumber(value.h)
+  if not is_size(w, h) then
+    return nil
+  end
+  return { x = tonumber(value.x) or 0, y = tonumber(value.y) or 0, w = w, h = h }
+end
+
+-- marker 锚点参数：只保留宿主认识的字段；`inset` 限 0–4（0 = 不内缩，缺省交给宿主）。
+local function clean_anchor(value)
+  if type(value) ~= "table" then
+    return nil
+  end
+  return {
+    kind = type(value.kind) == "string" and value.kind or nil,
+    color = value.color,
+    tolerance = tonumber(value.tolerance),
+    width = tonumber(value.width),
+    inset = clamp_int(value.inset, 0, 4, nil),
+    rect = type(value.rect) == "table" and value.rect or nil,
+  }
 end
 
 -- 大端 / 小端定长整数读取（Lua 字符串下标从 1 起）；越界返回 nil。
@@ -379,6 +486,8 @@ local function resolve_config(ctx, p)
     ),
     solver_mode = solver.mode or o.solver_mode or "gateway",
     solver_base = solver.base_url or o.solver_base,
+    -- 服务器颁发的 API Key（宿主配对时存进钥匙串后由宿主注入；服务端按 key 归属账号扣积分）。
+    solver_api_key = solver.api_key,
     solver_ticket = solver.ticket,
     type_hint = solver.type_hint or p.type_hint or o.type_hint or "auto",
     solver_options = solver.options or p.solver_options or {},
@@ -390,11 +499,13 @@ local function resolve_config(ctx, p)
     crop_h = clamp_int(crop.h or o.crop_h, 8, 4096, 200),
     origin_x = tonumber(capture.x),
     origin_y = tonumber(capture.y),
-    anchor = type(anchor) == "table" and anchor or nil,
+    anchor = clean_anchor(anchor),
     window = type(p.window) == "table" and p.window or nil,
-    rect_css = p.rect_css,
+    -- A14：浏览器差异由候选列表吸收（Chrome/Edge/Firefox/… 逐个试），空列表回退前台窗口。
+    window_candidates = window_candidates(p.window),
+    rect_css = clean_rect_css(p.rect_css),
     -- H5：只有调用者给了 dpr 才做物理尺寸校验，否则宿主只比宽高比。
-    dpr = tonumber(p.dpr),
+    dpr = sane_dpr(p.dpr),
     input_rect = type(p.input_rect) == "table" and p.input_rect or nil,
     guard = type(p.guard) == "table" and p.guard or nil,
     humanize = humanize_tier(o.humanize),
@@ -457,9 +568,14 @@ local function endpoint_candidates(ctx, cfg)
   return out
 end
 
--- 取票（D-3）：显式 ticket → 宿主登录票据（只认内置服务地址）→ secret 里的 API Key。
--- A11：两者都没有时直接回「请先登录 Moni」，不等求解器回 401。
+-- 取凭据（D-3）：显式 API Key → 显式 ticket → 宿主登录票据（只认内置服务地址）
+-- → secret 里的 API Key。
+-- 统一口径：服务器 API Key 是唯一长期凭据（按 key 归属账号扣积分）；ticket 只是
+-- 宿主登录态换来的 5 分钟备用通道。都没有时直接回「请先登录 Moni」，不等 401。
 local function acquire_credentials(ctx, cfg)
+  if type(cfg.solver_api_key) == "string" and cfg.solver_api_key ~= "" then
+    return { ticket = "", api_key = cfg.solver_api_key }
+  end
   if type(cfg.solver_ticket) == "string" and cfg.solver_ticket ~= "" then
     return { ticket = cfg.solver_ticket, base_url = nil }
   end
@@ -477,6 +593,36 @@ local function acquire_credentials(ctx, cfg)
     reason = "not_signed_in",
     stage = "credentials",
   })
+end
+
+-- 宿主上报的「图内像素 → 屏幕物理像素」倍率：缺失/离谱按 1:1（当前宿主恒为 1.0，
+-- 将来对大图做等比缩放时坐标仍能正确落点）。
+local function capture_scale(value)
+  local n = tonumber(value)
+  if not is_number(n) or n < CAPTURE_SCALE_MIN or n > CAPTURE_SCALE_MAX then
+    return 1.0
+  end
+  return n
+end
+
+-- CSS 像素 → 这一张截图里物理像素的实际倍率。
+--
+-- 页面缩放（Ctrl+±）、系统缩放、浏览器差异都会让「页面算出的 dpr」与截图时刻不完全一致；
+-- 现成的对账数据是「截图宽高 / 调用者 CSS 宽高」——它必然等于这张图的真实倍率。
+-- 两轴比值差异过大（>10%）说明矩形与图片不配对，退回 dpr，绝不拿可疑比值换算提交点。
+local function css_scale(cfg, capture)
+  local css = cfg.rect_css
+  if css and is_size(css.w, css.h) then
+    local sx = capture.w / css.w
+    local sy = capture.h / css.h
+    if is_number(sx) and is_number(sy) and sx > 0 and sy > 0 then
+      local ratio = math.abs(sx - sy) / math.max(sx, sy)
+      if ratio <= 0.10 then
+        return (sx + sy) / 2
+      end
+    end
+  end
+  return cfg.dpr or 1.0
 end
 
 -- 定位 + 代截（D-1/D-2）：
@@ -524,55 +670,96 @@ local function acquire_capture(ctx, cfg)
     }
   end
   if cfg.anchor then
-    local request = {
-      marker = {
-        kind = cfg.anchor.kind or "outline",
-        color = cfg.anchor.color or DEFAULT_MARKER_COLOR,
-        tolerance = cfg.anchor.tolerance,
-        width = cfg.anchor.width,
-      },
+    local marker = {
+      kind = cfg.anchor.kind or "outline",
+      color = cfg.anchor.color or DEFAULT_MARKER_COLOR,
+      tolerance = cfg.anchor.tolerance,
+      width = cfg.anchor.width,
     }
-    if cfg.window then
-      request.window = {
-        title = cfg.window.title,
-        process = cfg.window.process,
-        handle = cfg.window.handle,
+    -- H6：没有显式区域时必须能定位（有候选窗口或走前台兜底），否则直接拒绝。
+    -- 候选为空时下面的 `total = 1` 就是「截前台窗口」，用于浏览器 hint 完全对不上的场景。
+    local function build_request(candidate)
+      local request = {
+        marker = marker,
+        -- 描边抗锯齿会在内框边缘留 1~2px 半透明品红，宿主默认再内收 1px（可显式覆盖）。
+        inset = cfg.anchor.inset,
       }
+      if cfg.anchor.rect then
+        request.rect = cfg.anchor.rect
+      end
+      if candidate then
+        request.window = candidate
+      end
+      if cfg.rect_css then
+        request.rect_css = cfg.rect_css
+        -- 只有调用者声明了 dpr 才做物理尺寸比对；否则宿主按宽高比校验（H5）。
+        if cfg.dpr then
+          request.dpr = cfg.dpr
+        end
+      end
+      -- H4：目标窗口不在前台时的行为由调用者决定。
+      if cfg.auto_activate then
+        request.auto_activate = true
+      end
+      return request
     end
-    if cfg.anchor.rect then
-      request.rect = cfg.anchor.rect
-    elseif not cfg.window then
-      return nil, fail("A446_CAPTCHA_ANCHOR_FAILED", ctx.t("error.anchor_required"))
-    end
-    if cfg.rect_css then
-      request.rect_css = cfg.rect_css
-      -- 只有调用者声明了 dpr 才做物理尺寸比对；否则宿主按宽高比校验（H5）。
-      if cfg.dpr then
-        request.dpr = cfg.dpr
+    -- A14：候选逐个试（浏览器不同的进程名/标题），最后无条件用前台窗口兜底；
+    -- marker 未命中多数是窗口还没合成完或页面正在滚动，整链再重试一轮。
+    local last_error = nil
+    local total = #cfg.window_candidates + 1
+    for round = 0, ANCHOR_RETRIES do
+      if round > 0 then
+        ctx.sleep(ANCHOR_RETRY_DELAY_MS)
+      end
+      for index = 1, total do
+        local candidate = cfg.window_candidates[index]
+        local ok, grab = pcall(ctx.capture.anchored, build_request(candidate))
+        local usable = ok
+          and type(grab) == "table"
+          and type(grab.rect) == "table"
+          and is_number(tonumber(grab.rect.x))
+          and is_number(tonumber(grab.rect.y))
+          and is_size(tonumber(grab.rect.w), tonumber(grab.rect.h))
+        if usable then
+          local capture = {
+            asset = grab.asset,
+            w = tonumber(grab.rect.w),
+            h = tonumber(grab.rect.h),
+            rect = grab.rect,
+            origin = grab.origin,
+            marker = grab.marker,
+            window = grab.window,
+            scale = capture_scale(grab.scale),
+            stage = "capture",
+          }
+          capture.css_scale = css_scale(cfg, capture)
+          ctx.log("info", "captcha.anchor", {
+            candidate = index,
+            round = round,
+            process = type(grab.window) == "table" and grab.window.process or nil,
+            scale = capture.scale,
+            css_scale = capture.css_scale,
+            w = capture.w,
+            h = capture.h,
+          })
+          return capture
+        end
+        -- 宿主错误是 `{code,message,hint,detail}` 表；必须包成 fail 再返回，
+        -- 否则运行时会把错误表当成成功返回值（ok 缺失 = 成功）。
+        local code = type(grab) == "table" and grab.code or "A446_CAPTCHA_ANCHOR_FAILED"
+        local message = type(grab) == "table" and grab.message or tostring(grab)
+        if ok and not usable then
+          code = "A446_CAPTCHA_ANCHOR_FAILED"
+          message = ctx.t("error.anchor_invalid")
+        end
+        last_error = fail(code, message, { stage = "capture", candidate = index, round = round })
+        -- 只有「定位失败」才换候选/重试；入参非法（A425）等立即返回。
+        if code ~= "A446_CAPTCHA_ANCHOR_FAILED" then
+          return nil, last_error
+        end
       end
     end
-    -- H4：目标窗口不在前台时的行为由调用者决定。
-    if cfg.auto_activate then
-      request.auto_activate = true
-    end
-    local ok, grab = pcall(ctx.capture.anchored, request)
-    if not ok then
-      -- 宿主错误是 `{code,message,hint,detail}` 表；必须包成 fail 再返回，
-      -- 否则运行时会把错误表当成成功返回值（ok 缺失 = 成功）。
-      local code = type(grab) == "table" and grab.code or "A446_CAPTCHA_ANCHOR_FAILED"
-      local message = type(grab) == "table" and grab.message or tostring(grab)
-      return nil, fail(code, message, { stage = "capture" })
-    end
-    return {
-      asset = grab.asset,
-      w = grab.rect.w,
-      h = grab.rect.h,
-      rect = grab.rect,
-      origin = grab.origin,
-      marker = grab.marker,
-      window = grab.window,
-      stage = "capture",
-    }
+    return nil, last_error
   end
   if is_number(cfg.origin_x) and is_number(cfg.origin_y) then
     local grab = ctx.capture.region({
@@ -592,32 +779,50 @@ local function acquire_capture(ctx, cfg)
   return nil, fail("A446_CAPTCHA_ANCHOR_FAILED", ctx.t("error.anchor_required"))
 end
 
--- plan 坐标（裁剪图）→ 屏幕物理坐标（D-10：slider 同步换算成 drag）。
+-- plan 坐标（裁剪图像素）→ 屏幕物理坐标（D-10：slider 同步换算成 drag）。
+--
+-- 坐标系契约（与宿主一致）：窗口矩形、截屏、键鼠注入全部是**屏幕物理像素**；
+-- 图内像素乘 `capture.scale` 才是屏幕像素。宿主/页面/系统缩放三者不同时，唯一可信的
+-- 换算依据是这张图的 rect 与 scale，禁止用 dpr 反推（dpr 只用于 CSS 尺寸对账）。
+-- 键鼠注入吃整数，这里统一四舍五入，避免求解器返回小数被宿主判成非法入参。
 local function to_screen(step, capture)
   local s = {}
   for k, v in pairs(step) do
     s[k] = v
   end
+  local scale = capture.scale or 1.0
   local ox = tonumber(capture.rect.x) or 0
   local oy = tonumber(capture.rect.y) or 0
+  local function map_x(value)
+    return math.floor(ox + (tonumber(value) or 0) * scale + 0.5)
+  end
+  local function map_y(value)
+    return math.floor(oy + (tonumber(value) or 0) * scale + 0.5)
+  end
   if s.op == "click" or s.op == "submit" then
-    s.x = (tonumber(s.x) or 0) + ox
-    s.y = (tonumber(s.y) or 0) + oy
+    s.x = map_x(s.x)
+    s.y = map_y(s.y)
   elseif s.op == "drag" then
-    s.from_x = (tonumber(s.from_x) or 0) + ox
-    s.from_y = (tonumber(s.from_y) or 0) + oy
-    s.to_x = (tonumber(s.to_x) or 0) + ox
-    s.to_y = (tonumber(s.to_y) or 0) + oy
+    s.from_x = map_x(s.from_x)
+    s.from_y = map_y(s.from_y)
+    s.to_x = map_x(s.to_x)
+    s.to_y = map_y(s.to_y)
+    if s.duration_ms ~= nil then
+      s.duration_ms = clamp_int(s.duration_ms, 100, 3000, 600)
+    end
+  elseif s.op == "move" then
+    s.x = map_x(s.x)
+    s.y = map_y(s.y)
   elseif s.op == "slider" then
     local start_x = tonumber(s.start_x) or 0
     local dx = tonumber(s.dx) or 0
     local y = tonumber(s.y) or math.floor((tonumber(capture.h) or 0) / 2)
     s = {
       op = "drag",
-      from_x = start_x + ox,
-      from_y = y + oy,
-      to_x = start_x + dx + ox,
-      to_y = y + oy,
+      from_x = map_x(start_x),
+      from_y = map_y(y),
+      to_x = map_x(start_x + dx),
+      to_y = map_y(y),
       duration_ms = clamp_int(s.duration_ms, 100, 3000, 600),
     }
   end
@@ -668,6 +873,8 @@ local function validate_step(step)
 end
 
 -- A5：plan 坐标必须落在截图范围内（图内坐标，0 ≤ x < w、0 ≤ y < h）。
+-- 滑块额外校验「起点 + 位移」的终点：只查起点会让拖到图外的计划通过（实测图宽 850
+-- 也能收到 dx=847，落点已贴到描边）。
 local function plan_out_of_bounds(step, w, h)
   local function outside(x, y)
     return not is_number(x) or not is_number(y) or x < 0 or y < 0 or x >= w or y >= h
@@ -680,7 +887,13 @@ local function plan_out_of_bounds(step, w, h)
       or outside(tonumber(step.to_x), tonumber(step.to_y))
   elseif op == "slider" then
     local y = tonumber(step.y) or h / 2
-    return outside(tonumber(step.start_x), y)
+    local start_x = tonumber(step.start_x)
+    local dx = tonumber(step.dx)
+    -- 滑块只能向右拖：dx ≤ 0 视为求解失败（不是「原地不动」的正常计划）。
+    if not is_number(dx) or dx <= 0 then
+      return true
+    end
+    return outside(start_x, y) or outside(start_x + dx, y)
   end
   return false
 end
@@ -863,10 +1076,19 @@ local function execute_steps(ctx, steps, cfg, deadline_at)
   if cfg.stop_on_user_input ~= nil then
     opts.stop_on_user_input = cfg.stop_on_user_input
   end
-  -- D-6：守卫默认取锚定窗口的 title/process——截图后到注入前换窗就是漂移（A422），
-  -- 不能让点击落到别的窗口上。
+  -- D-6：守卫默认取「宿主实际截到的窗口」——调用者的 window hint 可能只是候选之一，
+  -- 甚至完全对不上（Edge/Firefox 与 Chrome 的进程名不同）；用真实命中窗口才挡得住
+  -- 截图后切窗（A408）。进程名比标题稳：页面 title 会随脚本/验证码刷新变化。
   if cfg.guard then
     opts.guard = cfg.guard
+  elseif type(cfg.captured_window) == "table"
+      and (cfg.captured_window.process or cfg.captured_window.title) then
+    -- 只带进程名：标题会随页面 title（含验证码刷新/报错改写）变化，带上反而会误报 A408。
+    if cfg.captured_window.process then
+      opts.guard = { process = cfg.captured_window.process }
+    else
+      opts.guard = { title = cfg.captured_window.title }
+    end
   elseif cfg.window and (cfg.window.title or cfg.window.process) then
     opts.guard = { title = cfg.window.title, process = cfg.window.process }
   end
@@ -991,6 +1213,8 @@ local function solve_with(ctx, p)
   cfg.bounds_y = tonumber(capture.rect.y) or 0
   cfg.bounds_w = tonumber(capture.w) or 1
   cfg.bounds_h = tonumber(capture.h) or 1
+  -- 注入守卫用宿主回报的窗口（A14：候选命中哪个由宿主说了算）。
+  cfg.captured_window = capture.window
 
   -- 题面透传（A4）：`challenge` 写入 `options[challenge_option_key]`。
   local options = {}
@@ -1125,7 +1349,7 @@ local function solve_with(ctx, p)
     end
 
     -- 提交策略（A7）：none 剔除 submit；enter 追加回车；offset 用调用者给的点
-    -- （相对内框左上角的 CSS 像素，按 dpr 换算）；auto 保留 plan 自带 submit。
+    -- （相对内框左上角的 CSS 像素，按这张图的实测倍率换算）；auto 保留 plan 自带 submit。
     if cfg.submit_kind == "none" then
       local filtered = {}
       for index = 1, #steps do
@@ -1143,12 +1367,14 @@ local function solve_with(ctx, p)
           filtered[#filtered + 1] = steps[index]
         end
       end
-      local dpr = cfg.dpr or 1.0
+      -- 用截图实测倍率（capture.css_scale）而不是调用者 dpr：页面缩放/浏览器差异下，
+      -- 只有「截图宽高 / CSS 宽高」代表这张图的真实比例。
+      local ratio = capture.css_scale or cfg.dpr or 1.0
       steps = filtered
       steps[#steps + 1] = to_screen({
         op = "submit",
-        x = math.floor(cfg.submit_offset.x * dpr + 0.5),
-        y = math.floor(cfg.submit_offset.y * dpr + 0.5),
+        x = math.floor(cfg.submit_offset.x * ratio + 0.5),
+        y = math.floor(cfg.submit_offset.y * ratio + 0.5),
       }, capture)
     end
 
