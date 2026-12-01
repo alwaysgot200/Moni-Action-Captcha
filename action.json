@@ -1,7 +1,7 @@
 {
   "schema": "moni-action-v2",
   "id": "7c2a9e41b6d34f08a5e1c97d3b0f4a26",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "display": { "key": "action.name" },
   "type": "script",
   "engine": { "name": "lua", "version": "5.4" },
@@ -103,7 +103,7 @@
     }
   },
   "net": {
-    "allow": ["solver.example.test", "192.168.1.27.sslip.io"],
+    "allow": ["solver.example.test", "192.168.1.27.sslip.io", "autojs6.80fafa.com"],
     "allow_http": true,
     "allow_option": "solver_endpoints"
   }

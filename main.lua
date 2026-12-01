@@ -1,4 +1,4 @@
--- moni-captcha / main.lua（0.5.0）
+-- moni-captcha / main.lua（0.5.1）
 -- 调用者驱动三段式（CAPTCHA_CALLER_DRIVEN_PLAN §10.1 C1 / §10.5 WP-D）：
 -- 定位（marker 优先）→ 代截 → 代调求解服务 → 按 plan 交宿主 RPA 执行 → 复核。
 -- 铁律 6/15.4：外部数据（求解响应、plan、params）一律校验后使用，禁止盲信、禁止猜坐标。
@@ -1175,6 +1175,14 @@ local function solve_with(ctx, p)
   end
   local endpoints = endpoint_candidates(ctx, cfg)
   -- 票据带来的 base_url 作为最后一个候选（D-3）：用户没配地址时也能跑通。
+  -- API Key 凭据本身不带地址（老宿主只注入 key），这里再借一次登录票据拿 base_url：
+  -- 票据不用来求解（求解仍走 key，按 key 归属账号扣积分），只补动作拼路径所需的地址。
+  if type(creds.base_url) ~= "string" and type(creds.api_key) == "string" and creds.api_key ~= "" then
+    local ok_ticket, value = pcall(ctx.cloud.captcha_ticket, {})
+    if ok_ticket and type(value) == "table" then
+      creds.base_url = value.base_url
+    end
+  end
   if type(creds.base_url) == "string" and creds.base_url ~= "" then
     local wanted = SOLVER_API.paths[cfg.solver_mode] or SOLVER_API.paths.gateway
     local url = join_url(creds.base_url, wanted)

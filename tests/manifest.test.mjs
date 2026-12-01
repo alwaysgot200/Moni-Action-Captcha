@@ -72,6 +72,19 @@ test('求解端点：net.allow_option 指向带 url 的 records，且两种模�
     'solver_mode 必须是 gateway/direct',
   );
   assert.equal(manifest.net?.allow_option, 'solver_endpoints', 'allow_option 必须指向 solver_endpoints');
+  // 宿主注入的节点地址就是内置服务域名：不在 net.allow 里会被 SSRF 规则拦成 A413。
+  assert.ok(
+    (manifest.net?.allow || []).includes('autojs6.80fafa.com'),
+    'net.allow 必须含内置服务域名',
+  );
+});
+
+test('0.5.1：API Key 通道缺地址时借登录票据补 base_url', () => {
+  assert.match(
+    lua,
+    /type\(creds\.base_url\) ~= "string"[\s\S]*?pcall\(ctx\.cloud\.captcha_ticket/,
+    '没有 base_url 时必须再取一次票据补地址',
+  );
 });
 
 test('main.lua 走 anchor 定位，禁止只靠窗口推算坐标', () => {
@@ -172,7 +185,7 @@ test('README 与代码事实一致：安装目录、求解响应、错误码 / �
 });
 
 test('0.5.x：题型收敛、题面透传、复核/忙时参数与接口参数表', () => {
-  assert.equal(manifest.version, '0.5.0');
+  assert.equal(manifest.version, '0.5.1');
   assert.deepEqual(manifest.options?.type_hint?.values, [
     'auto',
     'text',

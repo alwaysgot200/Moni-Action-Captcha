@@ -105,6 +105,7 @@ local result = ctx.actions.call("7c2a9e41b6d34f08a5e1c97d3b0f4a26.solve", params
 |---|---|---|---|
 | `A413_HTTP_FAILED` | 求解服务不可达（断网 / 5xx），或**限流（HTTP 429）** | `status`；限流时 `reason=rate_limited`，服务端带了 `Retry-After` 才有 `retry_after_ms`（秒数或 HTTP 日期都已统一为毫秒） | 换下一个候选端点；**不 sleep 退避**，全部端点失败才返回 |
 | `A413_HTTP_FAILED`（续） | 取不到票据且没有 API Key | `reason=not_signed_in` | 发请求前返回「请先登录 Moni」 |
+| `A413_HTTP_FAILED`（续） | 既没配端点，API Key 凭据也拿不到网关地址 | `reason=no_endpoint` | 0.5.1 起会先借一次登录票据补 `base_url`，仍取不到才返回 |
 | `A419_CAPTCHA_SOLVE_FAILED` | 求解器拒绝（票失效 401 / 积分不足 402 / 无文字 422 等）、响应畸形、plan 坐标越界 | `reason=solver_rejected`、`status`、`solver_code`；越界 `reason=bad_plan`；像素复核未通过 `reason=verify_mismatch` | 立即返回，不换端点；仅「无票 + strict 复核未通过」重试 1 次 |
 | `A420_CAPTCHA_TYPE_UNSUPPORTED` | 题型未启用（求解器回 HTTP 422 + `code=420`），或 `type_hint` 不在支持列表 | `solver_code=420`（求解器拒绝时） | `auto` 换下一个题型；显式题型立即返回 |
 | `A421_CAPTCHA_LOW_CONFIDENCE` | 置信度 < 0.80 | `reason=low_confidence` | 不注入、不返回坐标 |
