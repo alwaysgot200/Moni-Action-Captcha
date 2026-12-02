@@ -6,6 +6,7 @@
   "error.cancelled": "已取消",
   "error.solver": "求解服务不可达，请稍后重试",
   "error.unsolved": "未能识别验证码，请重试",
+  "error.points_insufficient": "打码积分不足，请充值或换卡后重试",
   "error.stale_capture": "截图已过期，验证码可能已刷新",
   "error.verify": "验证未通过，请重试",
   "error.caller_asset": "调用者直传模式缺少截图资产",

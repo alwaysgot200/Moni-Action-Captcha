@@ -25,6 +25,8 @@ local SOLVER_API = {
     missing = 101,
     params_invalid = 201,
     type_disabled = 420,
+    -- 网关业务码：积分不足（HTTP 200 + {code,msg}，无 data）
+    points_insufficient = 8007,
   },
 }
 
@@ -941,6 +943,23 @@ local function validate(resp, min_confidence)
   return nil
 end
 
+-- 网关业务拒绝对用户可见的文案：已知码用本地化文案（随界面语言），其余透传网关 msg。
+local function business_message(ctx, body)
+  local code = math.floor(tonumber(body.code) or 0)
+  if code == SOLVER_API.code.points_insufficient then
+    local text = body.msg
+    if type(text) == "string" and text ~= "" then
+      return text
+    end
+    return ctx.t("error.points_insufficient")
+  end
+  local text = body.msg or body.message
+  if type(text) == "string" and text ~= "" then
+    return text
+  end
+  return ctx.t("error.unsolved")
+end
+
 -- 调一次求解端点；返回 (body, nil) 或 (nil, fail_table)。
 local function call_solver(ctx, cfg, creds, url, request, deadline_at)
   if expired(ctx, deadline_at) then
@@ -1019,10 +1038,24 @@ local function call_solver(ctx, cfg, creds, url, request, deadline_at)
   end
   -- SaaS 网关有全局响应信封 {code,msg,data}，求解响应在 data 里；直连无信封。
   local envelope_key = SOLVER_API.envelope.gateway
+  local payload = body
   if body.plan == nil and envelope_key and type(body[envelope_key]) == "table" then
-    body = body[envelope_key]
+    payload = body[envelope_key]
   end
-  return body, nil
+  -- 网关的业务拒绝同样回 HTTP 200（实测积分不足 8007：{code,msg} 且无 data）。
+  -- 这里必须按业务码报「求解被拒」并透传原因，否则空壳会落到置信度校验，
+  -- 统一折成 A421「未能识别验证码」——真正原因（积分不足/票失效/风控）被吞掉。
+  if payload.plan == nil and type(payload.answer) ~= "table" and is_number(body.code) then
+    local business = math.floor(body.code)
+    if business ~= 0 and business ~= 200 then
+      return nil, fail("A419_CAPTCHA_SOLVE_FAILED", business_message(ctx, body), {
+        reason = "solver_rejected",
+        status = res.status,
+        solver_code = business,
+      })
+    end
+  end
+  return payload, nil
 end
 
 -- plan → 宿主 RPA 步骤：保持 op 名（宿主同时认 op/type），slider 已换算。

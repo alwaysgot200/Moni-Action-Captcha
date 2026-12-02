@@ -213,6 +213,45 @@ fn captcha_action_reports_solver_rejection_semantics() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// 网关业务拒绝同样回 HTTP 200（实测积分不足 8007：`{code,msg}` 且无 `data`）：
+/// 必须报 A419 并透传真实原因，不能落到置信度校验折成 A421「未能识别验证码」。
+#[test]
+fn captcha_action_reports_gateway_business_error_semantics() {
+    let pkg = action_pkg();
+    let manifest_json = fs::read_to_string(pkg.join("action.json")).expect("action.json");
+    let main_lua = fs::read_to_string(pkg.join("main.lua")).expect("main.lua");
+
+    let dir = temp_dir("moni-captcha-business");
+    let action = install(&dir, &manifest_json, &main_lua);
+
+    let host = Arc::new(
+        signed_in_host(Arc::new(ArtifactStore::new(dir.join("assets"))))
+            .with_http_body(r#"{"code":8007,"msg":"积分不足，请换卡或充值"}"#),
+    );
+    let runtime = ActionRuntime::new(host.clone(), Arc::new(MemoryAudit::new(16)));
+    let gate = full_gate(&action);
+    let request = library_request("run-business");
+
+    let outcome = runtime.run(&action, &gate, &request);
+    assert!(!outcome.ok, "{outcome:?}");
+    assert_eq!(
+        outcome.code.map(|code| code.as_str()),
+        Some("A419_CAPTCHA_SOLVE_FAILED"),
+        "{outcome:?}"
+    );
+    assert!(
+        outcome
+            .message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("积分不足"),
+        "{outcome:?}"
+    );
+    // 被拒不等于识别失败：不得注入任何输入。
+    assert!(host.records().rpa_requests.is_empty(), "{outcome:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// 5xx / 网络失败才是「不可达」（A413）。
 #[test]
 fn captcha_action_reports_solver_unreachable_semantics() {

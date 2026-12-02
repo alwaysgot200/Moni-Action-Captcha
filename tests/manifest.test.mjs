@@ -185,7 +185,8 @@ test('README 与代码事实一致：安装目录、求解响应、错误码 / �
 });
 
 test('0.5.x：题型收敛、题面透传、复核/忙时参数与接口参数表', () => {
-  assert.equal(manifest.version, '0.5.1');
+  // 版本随每次打包递增，这里只锁主次版本，避免每发一版都要改断言
+  assert.match(manifest.version, /^0\.5\.\d+$/);
   assert.deepEqual(manifest.options?.type_hint?.values, [
     'auto',
     'text',

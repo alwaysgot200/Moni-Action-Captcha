@@ -6,6 +6,7 @@
   "error.cancelled": "Cancelled",
   "error.solver": "Solver service unreachable, please retry later",
   "error.unsolved": "Could not solve the CAPTCHA, please retry",
+  "error.points_insufficient": "Insufficient CAPTCHA credits, please top up or switch cards",
   "error.stale_capture": "Capture is stale, the CAPTCHA may have refreshed",
   "error.verify": "Verification failed, please retry",
   "error.caller_asset": "Caller-provided capture is missing an image asset",
