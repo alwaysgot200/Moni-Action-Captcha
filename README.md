@@ -56,7 +56,7 @@ RPA 的「自动打码」步骤与外部调用共用同一套参数（设计器�
 | `step_interval_ms` | 步间间隔（0–2000，默认 0） |
 | `verify` | 复核方式：`report`（默认，未通过也成功并带 `verified=false`）/ `strict`（未通过即 `A419`）/ `off` |
 | `on_busy` | 已有打码任务在跑时：`queue`（默认，排队到 deadline）/ `fail`（立即 `A434`） |
-| `auto_activate` | 目标窗口不在前台时先激活再截（默认 `false`，返回 `A446` 提示） |
+| `auto_activate` | 目标窗口被盖住/未聚焦时先抬到最上层再截图，并在每步 RPA 注入前复检、必要时再抬一次（默认 `true`，显式 `false` 可关闭）。抬不动回 `A446`/`A408`，`detail` 带 blocker |
 | `deadline_ms` | 端到端预算（1000–120000，默认 15000），超时回 `A502` |
 | `input_rect` | 输入框矩形（屏幕物理坐标）：给了就先点它再输入 |
 | `guard` | 目标应用守卫（默认取宿主回报的命中窗口进程名；进程名缺失才退回 title） |

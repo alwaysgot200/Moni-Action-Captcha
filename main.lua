@@ -476,6 +476,12 @@ local function resolve_config(ctx, p)
   if type(challenge_key) ~= "string" or challenge_key == "" then
     challenge_key = "challenge"
   end
+  local candidates = window_candidates(p.window)
+  -- captcha 必须可见才能截图/回点：默认前置；调用者显式 false 可关闭。
+  local auto_activate = p.auto_activate
+  if type(auto_activate) ~= "boolean" then
+    auto_activate = true
+  end
   return {
     session_id = p.session_id or ctx.run_id,
     deadline_ms = clamp_int(
@@ -502,7 +508,7 @@ local function resolve_config(ctx, p)
     anchor = clean_anchor(anchor),
     window = type(p.window) == "table" and p.window or nil,
     -- A14：浏览器差异由候选列表吸收（Chrome/Edge/Firefox/… 逐个试），空列表回退前台窗口。
-    window_candidates = window_candidates(p.window),
+    window_candidates = candidates,
     rect_css = clean_rect_css(p.rect_css),
     -- H5：只有调用者给了 dpr 才做物理尺寸校验，否则宿主只比宽高比。
     dpr = sane_dpr(p.dpr),
@@ -522,7 +528,7 @@ local function resolve_config(ctx, p)
     step_interval_ms = clamp_int(p.step_interval_ms or o.step_interval_ms, 0, MAX_STEP_INTERVAL_MS, 0),
     verify_mode = p.verify or o.verify_mode or "report",
     verify_wait_ms = clamp_int(o.verify_wait_ms, 0, MAX_VERIFY_WAIT_MS, 300),
-    auto_activate = p.auto_activate == true,
+    auto_activate = auto_activate,
     stop_on_user_input = type(p.stop_on_user_input) == "boolean" and p.stop_on_user_input or nil,
     confidence_min = clamp_number(p.confidence_min, CONFIDENCE_THRESHOLD, 1.0, CONFIDENCE_THRESHOLD),
   }
@@ -1080,7 +1086,10 @@ local function execute_steps(ctx, steps, cfg, deadline_at)
   -- 甚至完全对不上（Edge/Firefox 与 Chrome 的进程名不同）；用真实命中窗口才挡得住
   -- 截图后切窗（A408）。进程名比标题稳：页面 title 会随脚本/验证码刷新变化。
   if cfg.guard then
-    opts.guard = cfg.guard
+    opts.guard = {}
+    for key, value in pairs(cfg.guard) do
+      opts.guard[key] = value
+    end
   elseif type(cfg.captured_window) == "table"
       and (cfg.captured_window.process or cfg.captured_window.title) then
     -- 只带进程名：标题会随页面 title（含验证码刷新/报错改写）变化，带上反而会误报 A408。
@@ -1091,6 +1100,10 @@ local function execute_steps(ctx, steps, cfg, deadline_at)
     end
   elseif cfg.window and (cfg.window.title or cfg.window.process) then
     opts.guard = { title = cfg.window.title, process = cfg.window.process }
+  end
+  -- 调用者要求前置时，宿主在每一步注入前都重新确认最上层并抬窗（被挡时先自救一次）。
+  if opts.guard and cfg.auto_activate then
+    opts.guard.auto_activate = true
   end
   local ok, result
   -- C5：`ctx.rpa.act` 是键鼠注入的唯一归属；旧宿主（0.1.x）退回兼容别名。
