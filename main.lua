@@ -759,6 +759,14 @@ local function acquire_capture(ctx, cfg)
           message = ctx.t("error.anchor_invalid")
         end
         last_error = fail(code, message, { stage = "capture", candidate = index, round = round })
+        -- 逐候选留痕：只看最终 A446 无法判断「哪个窗口没命中」，排障时按 candidate 对齐层叠变化。
+        ctx.log("warn", "captcha.anchor.miss", {
+          candidate = index,
+          round = round,
+          process = candidate and candidate.process or nil,
+          title = candidate and candidate.title or nil,
+          code = code,
+        })
         -- 只有「定位失败」才换候选/重试；入参非法（A425）等立即返回。
         if code ~= "A446_CAPTCHA_ANCHOR_FAILED" then
           return nil, last_error
