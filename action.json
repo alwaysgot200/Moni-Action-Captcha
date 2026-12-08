@@ -103,7 +103,7 @@
     }
   },
   "net": {
-    "allow": ["solver.example.test", "192.168.1.27.sslip.io", "autojs6.80fafa.com"],
+    "allow": ["solver.example.test", "192.168.1.27.sslip.io", "rpa.80fafa.com"],
     "allow_http": true,
     "allow_option": "solver_endpoints"
   }

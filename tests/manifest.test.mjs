@@ -74,7 +74,7 @@ test('求解端点：net.allow_option 指向带 url 的 records，且两种模�
   assert.equal(manifest.net?.allow_option, 'solver_endpoints', 'allow_option 必须指向 solver_endpoints');
   // 宿主注入的节点地址就是内置服务域名：不在 net.allow 里会被 SSRF 规则拦成 A413。
   assert.ok(
-    (manifest.net?.allow || []).includes('autojs6.80fafa.com'),
+    (manifest.net?.allow || []).includes('rpa.80fafa.com'),
     'net.allow 必须含内置服务域名',
   );
 });
